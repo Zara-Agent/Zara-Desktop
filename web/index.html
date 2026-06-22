@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Zara</title>
+<link rel="icon" type="image/png" href="/web/zara-favicon.png" />
+<link rel="stylesheet" href="/web/effects.css" />
+<style>
+  /* ── Zara design tokens (mirrors the Figma concept) ─────────────────── */
+  :root{
+    /* deep indigo-ink base, layered surfaces for real elevation */
+    --bg-base:#07070E; --bg-surface:#13131F; --bg-elev:#1A1A28;
+    --bg-glass:rgba(18,18,30,.72);
+    --stroke-subtle:#222238; --stroke-soft:#3A3A56;
+    --text-primary:#F4F2FF; --text-secondary:#A39CCB; --text-muted:#736C95;
+    /* richer, more saturated iris accent */
+    --iris:#8B7BFF; --iris-bright:#C4B6FF; --iris-deep:#5C49DA;
+    /* cohesive, vivid state hues */
+    --idle:#FFB454; --listening:#B292FF; --talking:#3DD8F5;
+    --thinking:#D07BFF; --error:#FF6B7D; --paused:#5B5B72;
+    --ok:#4FD6A0; --warn:#FFC861;
+    --r-lg:24px; --r-md:16px; --r-sm:11px;
+    --pad:18px; --gap:14px;
+    --accent:var(--idle); /* live-swapped by orb state */
+  }
+  *{box-sizing:border-box; margin:0; padding:0}
+  html,body{height:100%}
+  body{
+    background:
+      radial-gradient(1000px 720px at 50% 36%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 66%),
+      radial-gradient(1300px 900px at 90% 116%, #18113A, transparent 56%),
+      radial-gradient(1100px 820px at 6% 104%, #0B1736, transparent 58%),
+      var(--bg-base);
+    color:var(--text-primary);
+    font:14px/1.5 'Inter','Segoe UI',system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased; overflow:hidden;
+    transition:background .8s ease;
+  }
+  *{scrollbar-width:thin; scrollbar-color:rgba(150,130,255,0.30) transparent}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:rgba(150,130,255,0.22);border-radius:8px;
+    border:3px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(160,140,255,0.5);background-clip:padding-box}
+  ::-webkit-scrollbar-corner{background:transparent}
+  ::selection{background:var(--iris-deep)}
+
+  .app{ height:100vh; display:grid; grid-template-rows:56px 1fr; gap:14px; padding:14px; }
+  .content{ position:relative; min-height:0; }
+  #workspace{ position:absolute; inset:0; display:grid; gap:14px;
+    grid-template-columns:340px 1fr 340px;
+    grid-template-areas:"left center right"; }
+  #view-memory{ position:absolute; inset:0; display:none; }
+  body.tab-graph #workspace{ display:none; }
+  body.tab-graph #view-memory{ display:block; }
+  /* top-bar tabs */
+  .tabs{display:flex;gap:4px;background:var(--bg-surface);border:1px solid var(--stroke-subtle);
+    border-radius:12px;padding:3px}
+  .tab{padding:6px 16px;border-radius:9px;font-size:13px;color:var(--text-secondary);cursor:pointer;
+    border:0;background:none}
+  .tab.on{background:color-mix(in srgb,var(--iris) 22%,transparent);color:var(--iris-bright)}
+  /* top bar */
+  .topbar{display:flex; align-items:center; gap:14px;
+    padding:0 8px; min-height:0;}
+  .brand{display:flex; align-items:center; gap:10px; font-weight:600; letter-spacing:.2px}
+  .brand .mark{width:26px;height:26px;border-radius:8px;object-fit:cover;
+    background:#fff;box-shadow:0 0 14px color-mix(in srgb,var(--accent) 55%, transparent)}
+  .statepill{display:flex;align-items:center;gap:8px;margin-left:auto;
+    padding:6px 12px;border-radius:999px;background:var(--bg-surface);
+    border:1px solid var(--stroke-subtle);font-size:12.5px;color:var(--text-secondary)}
+  .statepill .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);
+    box-shadow:0 0 10px var(--accent)}
+  #mute.muted{background:color-mix(in srgb,var(--error) 20%,transparent);border-color:var(--error);color:#ffd9d9}
+  .conn{width:9px;height:9px;border-radius:50%;background:var(--paused);flex:0 0 auto;
+    box-shadow:0 0 0 0 transparent;transition:.3s}
+  .conn.live{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .conn.offline{background:var(--error)}
+  .iconbtn{width:34px;height:34px;border-radius:10px;border:1px solid var(--stroke-subtle);
+    background:var(--bg-surface);color:var(--text-secondary);cursor:pointer;
+    display:grid;place-items:center;font-size:15px;transition:.15s}
+  .iconbtn:hover{color:var(--text-primary);border-color:var(--stroke-soft)}
+  .iconbtn.panic[aria-pressed="true"]{background:color-mix(in srgb,var(--error) 22%,transparent);
+    border-color:var(--error);color:#ffd9d9}
+
+  /* generic panel / card */
+  .col{display:flex;flex-direction:column;gap:14px;min-height:0;overflow:hidden}
+  .panel{background:linear-gradient(180deg, rgba(255,255,255,.025), transparent 40%), var(--bg-glass);
+    border:1px solid var(--stroke-subtle);
+    border-radius:var(--r-lg);backdrop-filter:blur(20px);display:flex;flex-direction:column;
+    min-height:0;overflow:hidden;
+    box-shadow:0 20px 56px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.05)}
+  .panel > .head{display:flex;align-items:center;gap:8px;padding:16px var(--pad) 10px;
+    flex:0 0 auto}
+  .panel .head h2{font-size:13px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;
+    color:var(--text-secondary)}
+  .panel .head .count{margin-left:auto;font-size:11.5px;color:var(--text-muted);
+    background:var(--bg-surface);border:1px solid var(--stroke-subtle);
+    padding:2px 8px;border-radius:999px}
+  .panel .body{padding:4px var(--pad) var(--pad);overflow:auto;display:flex;
+    flex-direction:column;gap:10px}
+  .left{grid-area:left} .right{grid-area:right} .center{grid-area:center}
+
+  /* ── permissions ─────────────────────────────────────────────────────── */
+  .perm-controls{display:flex;align-items:center;gap:8px;padding:0 var(--pad) 12px}
+  .switch{display:flex;align-items:center;gap:10px;flex:1;
+    background:var(--bg-surface);border:1px solid var(--stroke-subtle);
+    border-radius:var(--r-md);padding:10px 12px;cursor:pointer;user-select:none}
+  .switch .lbl{font-size:13px} .switch .sub{font-size:11px;color:var(--text-muted)}
+  .switch .toggle{margin-left:auto;width:40px;height:22px;border-radius:999px;
+    background:#2a2a3c;position:relative;transition:.2s}
+  .switch .toggle::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;
+    border-radius:50%;background:#cfcadf;transition:.2s}
+  .switch[aria-pressed="true"] .toggle{background:var(--error)}
+  .switch[aria-pressed="true"] .toggle::after{left:20px;background:#fff}
+
+  .confirm{border:1px solid color-mix(in srgb,var(--warn) 45%,var(--stroke-subtle));
+    background:linear-gradient(180deg, color-mix(in srgb,var(--warn) 8%,transparent), transparent),
+    var(--bg-surface);border-radius:var(--r-md);padding:13px 14px;display:flex;
+    flex-direction:column;gap:10px;animation:pop .25s ease}
+  @keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .confirm .t{font-size:13.5px;font-weight:550}
+  .confirm .t b{color:var(--warn);font-weight:650}
+  .confirm .d{font-size:11.5px;color:var(--text-muted);font-family:ui-monospace,monospace;
+    background:#0e0e16;border:1px solid var(--stroke-subtle);border-radius:8px;padding:6px 8px;
+    word-break:break-all}
+  .confirm .acts{display:flex;gap:8px}
+  .btn{flex:1;border:1px solid var(--stroke-subtle);background:var(--bg-surface);
+    color:var(--text-primary);border-radius:10px;padding:8px;font-size:12.5px;cursor:pointer;
+    transition:.15s;font-weight:550}
+  .btn:hover{border-color:var(--stroke-soft)}
+  .btn.allow{background:color-mix(in srgb,var(--ok) 18%,transparent);border-color:var(--ok);color:#cdf6e4}
+  .btn.deny{background:color-mix(in srgb,var(--error) 16%,transparent);border-color:#7a3a3a;color:#ffd9d9}
+  .btn.always{font-size:11.5px;color:var(--text-secondary);flex:0 0 auto;padding:8px 11px}
+
+  .tier-legend{display:flex;gap:6px;margin-top:2px;flex-wrap:wrap}
+  .tier{font-size:10.5px;padding:3px 8px;border-radius:999px;border:1px solid var(--stroke-subtle);
+    color:var(--text-muted);display:flex;align-items:center;gap:5px}
+  .tier i{width:7px;height:7px;border-radius:50%}
+  .allowed-list{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-size:11px;color:var(--text-secondary);background:var(--bg-surface);
+    border:1px solid var(--stroke-subtle);border-radius:999px;padding:4px 10px;
+    display:flex;align-items:center;gap:6px}
+  .chip .x{cursor:pointer;color:var(--text-muted)} .chip .x:hover{color:var(--error)}
+
+  /* ── notifications ───────────────────────────────────────────────────── */
+  .notif{display:flex;gap:11px;padding:11px 12px;border-radius:var(--r-md);
+    background:var(--bg-surface);border:1px solid var(--stroke-subtle)}
+  .notif .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;
+    font-size:14px;flex:0 0 auto;background:#0e0e16}
+  .notif.kind-skill .ic{color:var(--thinking)} .notif.kind-agent .ic{color:var(--talking)}
+  .notif.kind-warn .ic{color:var(--warn)} .notif.kind-info .ic{color:var(--text-secondary)}
+  .notif .txt{font-size:12.5px;line-height:1.45}
+  .notif .txt b{font-weight:600}
+  .notif .when{font-size:10.5px;color:var(--text-muted);margin-top:3px}
+
+  /* ── center: orb ─────────────────────────────────────────────────────── */
+  .center{display:flex;flex-direction:column;align-items:center;justify-content:center;
+    position:relative;min-height:0}
+  .orb-wrap{position:relative;display:flex;flex-direction:column;align-items:center;
+    justify-content:flex-end;flex:1;width:100%;min-height:0;padding-bottom:6px}
+  #orb{display:block;}
+  .orb-state{position:static;margin-top:10px;text-align:center;pointer-events:none}
+  .orb-state .s{font-size:13px;letter-spacing:3px;text-transform:uppercase;color:var(--accent);
+    font-weight:600}
+  .orb-state .a{font-size:13px;color:var(--text-secondary);margin-top:6px;min-height:18px;
+    max-width:420px}
+  .transcript{position:absolute;top:2%;width:min(70%,520px);display:flex;flex-direction:column;
+    gap:8px;max-height:34%;overflow:auto;}
+  .msg{font-size:13.5px;max-width:80%;padding:9px 13px;border-radius:14px;line-height:1.45}
+  .msg.zara{align-self:flex-start;background:#1c1c2a;border-top-left-radius:5px}
+  .msg.you{align-self:flex-end;background:var(--iris-deep);border-top-right-radius:5px;color:#fff}
+
+  .composer{flex:0 0 auto;width:min(92%,560px);margin:0 auto 6px;display:flex;gap:10px;
+    align-items:center;background:var(--bg-glass);border:1px solid var(--stroke-soft);
+    border-radius:18px;padding:8px 8px 8px 16px;backdrop-filter:blur(18px)}
+  .composer input{flex:1;background:none;border:0;outline:0;color:var(--text-primary);font-size:14.5px}
+  .composer input::placeholder{color:var(--text-muted)}
+  .composer .mic,.composer .send{width:40px;height:40px;border-radius:13px;border:0;cursor:pointer;
+    display:grid;place-items:center;font-size:16px}
+  .composer .mic{background:var(--bg-surface);color:var(--text-secondary)}
+  .composer .mic.live{background:color-mix(in srgb,var(--error) 22%,transparent);color:#ffd9d9;
+    animation:pulse 1.1s infinite}
+  @keyframes pulse{50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--error) 14%,transparent)}}
+  .composer .jarvis{background:var(--bg-surface);color:var(--text-secondary);font-size:18px}
+  .composer .jarvis.on{background:color-mix(in srgb,var(--accent) 26%,transparent);
+    color:#fff;animation:pulse 1.4s infinite}
+  .composer .send{background:linear-gradient(135deg,var(--iris),var(--iris-deep));color:#fff}
+  .voice-off{opacity:.45}
+
+  /* ── skills ──────────────────────────────────────────────────────────── */
+  .skill-tools{display:flex;gap:8px;padding:0 var(--pad) 12px}
+  .search{flex:1;display:flex;align-items:center;gap:8px;background:var(--bg-surface);
+    border:1px solid var(--stroke-subtle);border-radius:var(--r-md);padding:8px 12px}
+  .search input{flex:1;background:none;border:0;outline:0;color:var(--text-primary);font-size:13px}
+  .search input::placeholder{color:var(--text-muted)}
+  .filters{display:flex;gap:6px;padding:0 var(--pad) 12px}
+  .fbtn{font-size:11.5px;color:var(--text-secondary);background:var(--bg-surface);
+    border:1px solid var(--stroke-subtle);border-radius:999px;padding:5px 12px;cursor:pointer}
+  .fbtn.on{background:color-mix(in srgb,var(--iris) 20%,transparent);border-color:var(--iris);
+    color:var(--iris-bright)}
+  .skill{border:1px solid var(--stroke-subtle);background:var(--bg-surface);
+    border-radius:var(--r-md);padding:12px 13px;display:flex;flex-direction:column;gap:7px}
+  .skill.quarantined{border-color:color-mix(in srgb,var(--error) 50%,var(--stroke-subtle));
+    background:linear-gradient(180deg,color-mix(in srgb,var(--error) 7%,transparent),transparent),
+    var(--bg-surface)}
+  .skill .row1{display:flex;align-items:center;gap:8px}
+  .skill .name{font-size:13.5px;font-weight:600;font-family:ui-monospace,monospace}
+  .skill .badge{margin-left:auto;font-size:10px;padding:3px 8px;border-radius:999px;
+    text-transform:uppercase;letter-spacing:.5px;font-weight:600}
+  .badge.active{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+  .badge.quar{color:var(--error);background:color-mix(in srgb,var(--error) 16%,transparent)}
+  .skill .desc{font-size:12px;color:var(--text-secondary);line-height:1.45}
+  .skill .meta{display:flex;gap:6px;flex-wrap:wrap}
+  .tag{font-size:10px;color:var(--text-muted);border:1px solid var(--stroke-subtle);
+    border-radius:6px;padding:2px 7px}
+  .tag.cat{color:var(--iris-bright);border-color:color-mix(in srgb,var(--iris) 40%,transparent)}
+  .skill .acts{display:flex;gap:8px;margin-top:2px}
+  .addskill{margin:2px var(--pad) 0;border:1px dashed var(--stroke-soft);background:none;
+    color:var(--text-secondary);border-radius:var(--r-md);padding:11px;cursor:pointer;font-size:13px}
+  .addskill:hover{color:var(--iris-bright);border-color:var(--iris)}
+  .empty{color:var(--text-muted);font-size:12.5px;text-align:center;padding:18px}
+
+  /* ── memory / code graph (3-pane: index · graph · reader) ────────────── */
+  #view-memory{background:radial-gradient(120% 90% at 50% 0%,#10101e 0%,var(--bg-base) 70%);
+    border:1px solid var(--stroke-subtle);border-radius:var(--r-lg);overflow:hidden}
+  #graph{display:block;width:100%;height:100%;cursor:grab}
+  #graph:active{cursor:grabbing}
+
+  /* left index panel */
+  .graph-index{position:absolute;top:16px;left:16px;bottom:16px;width:288px;z-index:6;display:flex;
+    flex-direction:column;gap:11px;padding:15px 14px;background:color-mix(in srgb,var(--bg-surface) 78%,transparent);
+    backdrop-filter:blur(16px);border:1px solid var(--stroke-subtle);border-radius:var(--r-lg);
+    box-shadow:0 18px 50px rgba(0,0,0,.45)}
+  .gi-head{display:flex;flex-direction:column;gap:3px}
+  .gi-title{font-size:13px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--text-primary)}
+  .gi-stat{font-size:11px;color:var(--text-muted)}
+  .graph-search{display:flex;align-items:center;gap:8px;background:var(--bg-base);
+    border:1px solid var(--stroke-subtle);border-radius:11px;padding:7px 11px}
+  .graph-search input{flex:1;background:none;border:0;outline:0;color:var(--text-primary);font-size:13px}
+  .gs-clear{cursor:pointer;color:var(--text-muted);font-size:11px;opacity:0;transition:opacity .15s}
+  .graph-search.has .gs-clear{opacity:1} .gs-clear:hover{color:var(--text-primary)}
+  .gi-list{flex:1;overflow-y:auto;margin:-4px -6px -4px -8px;padding:4px 6px 4px 8px;
+    display:flex;flex-direction:column;gap:2px}
+  .gi-list::-webkit-scrollbar{width:8px} .gi-list::-webkit-scrollbar-thumb{background:var(--stroke-soft);border-radius:8px}
+  .gi-group{font-size:10px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--text-muted);
+    margin:10px 4px 3px;display:flex;align-items:center;gap:7px}
+  .gi-group:first-child{margin-top:2px}
+  .gi-group i{width:8px;height:8px;border-radius:50%;flex:0 0 auto}
+  .gi-group .gn{margin-left:auto;color:var(--text-muted);font-weight:600;opacity:.7}
+  .gi-item{display:flex;align-items:center;gap:9px;padding:6px 9px;border-radius:9px;cursor:pointer;
+    color:var(--text-secondary);font-size:12.5px;border:1px solid transparent;transition:background .12s,border-color .12s}
+  .gi-item:hover{background:color-mix(in srgb,var(--iris) 12%,transparent);color:var(--text-primary)}
+  .gi-item.sel{background:color-mix(in srgb,var(--iris) 18%,transparent);border-color:color-mix(in srgb,var(--iris) 40%,transparent);
+    color:var(--text-primary)}
+  .gi-item .dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}
+  .gi-item .lbl{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .gi-item .ct{font-size:10.5px;color:var(--text-muted);opacity:.8}
+  .gi-empty{padding:18px 6px;text-align:center;color:var(--text-muted);font-size:12px}
+
+  .graph-legend{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;
+    gap:6px;justify-content:center;max-width:46%;pointer-events:none}
+  .leg{font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;
+    background:color-mix(in srgb,var(--bg-surface) 80%,transparent);border:1px solid var(--stroke-subtle);
+    border-radius:999px;padding:3px 9px;backdrop-filter:blur(8px)}
+  .leg i{width:9px;height:9px;border-radius:50%} .leg .gn{color:var(--text-muted);opacity:.75}
+  .graph-tools{position:absolute;top:16px;right:16px;display:flex;gap:6px;z-index:5}
+  .graph-tools .iconbtn{pointer-events:auto}
+
+  /* right: clicked-node reader panel */
+  .note-panel{position:absolute;top:16px;right:16px;bottom:16px;width:380px;display:none;
+    flex-direction:column;background:var(--bg-glass);backdrop-filter:blur(18px);
+    border:1px solid var(--stroke-soft);border-radius:var(--r-lg);z-index:7;
+    box-shadow:0 18px 50px rgba(0,0,0,.5);overflow:hidden}
+  .note-panel.open{display:flex}
+  .note-head{display:flex;align-items:center;gap:9px;padding:15px 16px 9px;font-weight:600;font-size:15px}
+  .note-kind{font-size:9.5px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;padding:3px 8px;
+    border-radius:7px;color:#0c0c14;flex:0 0 auto}
+  .note-head #note-title{flex:1;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .note-close{cursor:pointer;color:var(--text-muted);font-size:14px;flex:0 0 auto} .note-close:hover{color:var(--error)}
+  .note-meta{padding:0 16px 9px;font-size:11px;color:var(--text-muted)}
+  .note-links{padding:0 16px 10px;display:flex;flex-wrap:wrap;gap:6px;max-height:96px;overflow:auto}
+  .note-links:empty{display:none}
+  .nlink{font-size:11px;cursor:pointer;color:var(--text-secondary);display:flex;align-items:center;gap:6px;
+    background:var(--bg-surface);border:1px solid var(--stroke-subtle);border-radius:999px;padding:3px 9px;
+    max-width:100%;overflow:hidden}
+  .nlink:hover{border-color:color-mix(in srgb,var(--iris) 55%,transparent);color:var(--text-primary)}
+  .nlink i{width:7px;height:7px;border-radius:50%;flex:0 0 auto} .nlink span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .note-body{padding:2px 16px 16px;overflow:auto;font-size:13px;line-height:1.62;color:var(--text-secondary);
+    border-top:1px solid var(--stroke-subtle);margin-top:2px;padding-top:13px}
+  .note-body h1,.note-body h2,.note-body h3{color:var(--text-primary);font-weight:700;margin:14px 0 5px;line-height:1.3}
+  .note-body h1{font-size:15px} .note-body h2{font-size:13.5px} .note-body h3{font-size:12.5px;color:var(--text-secondary)}
+  .note-body h1:first-child,.note-body h2:first-child{margin-top:0}
+  .note-body p{margin:7px 0} .note-body strong{color:var(--text-primary);font-weight:600}
+  .note-body ul{margin:6px 0;padding-left:18px} .note-body li{margin:3px 0}
+  .note-body code{font-family:ui-monospace,'SF Mono',monospace;font-size:12px;
+    background:color-mix(in srgb,var(--iris) 14%,transparent);color:var(--iris-bright);padding:1px 5px;border-radius:5px}
+  .note-body pre{background:#0c0c15;border:1px solid var(--stroke-subtle);border-radius:10px;padding:11px 13px;
+    overflow:auto;margin:9px 0} .note-body pre code{background:none;color:#c8c4e8;padding:0;font-size:11.5px;line-height:1.5}
+  .note-body .wlink{color:var(--iris-bright);cursor:pointer;border-bottom:1px dashed color-mix(in srgb,var(--iris) 55%,transparent)}
+  .note-body .wlink:hover{color:#fff;border-bottom-style:solid}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ── top bar ──────────────────────────────────────────────────────── -->
+  <header class="topbar">
+    <div class="brand"><img class="mark" src="/web/zara-favicon.png" alt="" /> Zara</div>
+    <div class="tabs">
+      <button class="tab on" data-tab="orb">Orb</button>
+      <button class="tab" data-tab="memory">Memory</button>
+      <button class="tab" data-tab="code">Code</button>
+    </div>
+    <div class="statepill"><span class="dot"></span><span id="state-name">idle</span></div>
+    <button class="iconbtn panic" id="panic" aria-pressed="false" title="Pause all actions (panic)">⏻</button>
+  </header>
+
+  <div class="content">
+  <div id="workspace">
+
+  <!-- ── left: permissions + notifications ────────────────────────────── -->
+  <aside class="col left">
+    <section class="panel" style="flex:0 0 auto;max-height:58%">
+      <div class="head"><h2>Permissions</h2><span class="count" id="perm-count">0 pending</span></div>
+      <div class="perm-controls">
+        <div class="switch" id="pause-switch" role="button" aria-pressed="false">
+          <div><div class="lbl">Pause &amp; freeze</div><div class="sub">stop every action instantly</div></div>
+          <div class="toggle"></div>
+        </div>
+      </div>
+      <div class="body" id="perm-body"></div>
+    </section>
+    <section class="panel center-fill">
+      <div class="head"><h2>Notifications</h2><span class="count" id="notif-count">0</span></div>
+      <div class="body" id="notif-body"></div>
+    </section>
+  </aside>
+
+  <!-- ── center: the orb ──────────────────────────────────────────────── -->
+  <main class="center">
+    <div class="transcript" id="transcript"></div>
+    <div class="orb-wrap">
+      <canvas id="orb" width="380" height="380"></canvas>
+      <div class="orb-state">
+        <div class="s" id="orb-state-label">IDLE</div>
+        <div class="a" id="orb-activity">resting — tap to talk</div>
+      </div>
+    </div>
+    <form class="composer" id="composer">
+      <button type="button" class="jarvis" id="jarvis" title="Hands-free (Jarvis mode)">◎</button>
+      <input id="msg" placeholder="Message Zara…   (Enter to send · ◎ for hands-free)" autocomplete="off" />
+      <button type="button" class="mic" id="mic" title="Push to talk">🎙</button>
+      <button type="submit" class="send" title="Send">➤</button>
+    </form>
+  </main>
+
+  <!-- ── right: skills ────────────────────────────────────────────────── -->
+  <aside class="col right">
+    <section class="panel">
+      <div class="head"><h2>Skills</h2><span class="count" id="skill-count">0</span></div>
+      <div class="skill-tools">
+        <div class="search">🔎<input id="skill-search" placeholder="Search skills…" /></div>
+      </div>
+      <div class="filters" id="skill-filters">
+        <button class="fbtn on" data-f="all">All</button>
+        <button class="fbtn" data-f="custom">Custom</button>
+        <button class="fbtn" data-f="builtin">Built-in</button>
+        <button class="fbtn" data-f="quarantined">Quarantined</button>
+      </div>
+      <button class="addskill" id="build-skill">＋ Build a new skill</button>
+      <div class="body" id="skill-body"></div>
+    </section>
+  </aside>
+
+  </div><!-- #workspace -->
+
+  <!-- ── memory graph (Obsidian-style vault view) ─────────────────────── -->
+  <section id="view-memory">
+    <div id="graph"></div>
+
+    <!-- left: searchable, browsable index of notes / modules -->
+    <aside class="graph-index" id="graph-index">
+      <div class="gi-head">
+        <span class="gi-title" id="graph-title">Memory vault</span>
+        <span class="gi-stat" id="graph-stat">loading…</span>
+      </div>
+      <div class="graph-search">🔎<input id="graph-search" placeholder="Search…" />
+        <span class="gs-clear" id="gs-clear" title="Clear">✕</span></div>
+      <div class="gi-list" id="index-list"></div>
+    </aside>
+
+    <div class="graph-tools">
+      <button class="iconbtn" id="graph-reset" title="Re-center / fit">⊙</button>
+      <button class="iconbtn" id="graph-refresh" title="Rebuild from disk">⟳</button>
+    </div>
+    <div class="graph-legend" id="graph-legend"></div>
+
+    <!-- right: clicked-node reader -->
+    <aside class="note-panel" id="note-panel">
+      <div class="note-head">
+        <span class="note-kind" id="note-kind"></span>
+        <span id="note-title">note</span>
+        <span class="note-close" id="note-close">✕</span>
+      </div>
+      <div class="note-meta" id="note-meta"></div>
+      <div class="note-links" id="note-links"></div>
+      <div class="note-body" id="note-body"></div>
+    </aside>
+  </section>
+
+  </div><!-- .content -->
+</div>
+
+<script src="/web/vendor/force-graph.min.js"></script>
+<script src="/web/effects.js"></script>
+<script>
+/* ════════════════════════════════════════════════════════════════════════
+   API client — talks to web_server.py; falls back to live demo data so the
+   page is fully interactive even when opened directly (file://).
+   ════════════════════════════════════════════════════════════════════════ */
+const API = {
+  // served over http → live mode (stays live; transient errors don't drop us to
+  // demo). Only a file:// open starts in demo mode.
+  on: location.protocol.startsWith('http'),
+  async j(method, path, body){
+    if(!this.on) return null;
+    try{
+      const r = await fetch(path, {method, headers:{'Content-Type':'application/json'},
+        body: body?JSON.stringify(body):undefined});
+      if(!r.ok) throw 0; return await r.json();
+    }catch(e){ return null; }   // transient failure: this call returns null; keep trying
+  },
+  bootstrap(){ return this.j('GET','/api/bootstrap'); },
+  poll(){ return this.j('GET','/api/events'); },
+  chat(m,speak){ return this.j('POST','/api/chat',{message:m,speak:!!speak}); },
+  listen(seconds){ return this.j('POST','/api/listen',{seconds:seconds||6}); },
+  converse(seconds){ return this.j('POST','/api/converse',{seconds:seconds||6}); },
+  permission(id,d){ return this.j('POST','/api/permission',{id,decision:d}); },
+  skill(name,a){ return this.j('POST','/api/skill',{name,action:a}); },
+};
+let VOICE = {stt:false, tts:false};
+
+/* ── demo state (used when no server / before first response) ───────────── */
+// fallback only for opening the file directly (file://). Over http the real
+// brain/broker/registry replace all of this — so NO fake pending approvals,
+// notifications, or quarantines that would reappear every launch.
+const DEMO = {
+  state:'idle', activity:'resting — tap to talk',
+  permissions:{ paused:false, pending:[], allowed:[] },
+  notifications:[],
+  skills:[
+    {name:'build_skill', kind:'builtin', cat:'tooling', status:'active', tags:['meta','tool'],
+     desc:'Autonomously build a new reusable skill end-to-end: write, run-test, auto-fix, security-review, save.'},
+    {name:'call_tool', kind:'builtin', cat:'tooling', status:'active', tags:['meta','tool'],
+     desc:'Run a custom skill you created, by name. Auto-heals a crashed skill and retries once.'},
+  ],
+};
+
+/* ════════════════════════════════════════════════════════════════════════
+   The orb — a faithful JS port of orb.py's particle sphere.
+   ════════════════════════════════════════════════════════════════════════ */
+const ORB_COLORS = {
+  idle:[1.00,.706,.329], listening:[.698,.573,1.0], talking:[.239,.847,.961],
+  thinking:[.816,.482,1.0], error:[1.0,.42,.49], paused:[.357,.357,.447],
+};
+const N=400, BASE_R=.30, K=2.5;
+const P = Array.from({length:N},()=>{
+  const theta=Math.random()*Math.PI*2, phi=Math.acos(Math.random()*2-1);
+  return {theta,phi,size:Math.random()*2+1};
+});
+function stateParams(s,t){
+  if(s==='listening') return [0.95, .03*Math.sin(t*5)];
+  if(s==='talking'||s==='thinking') return [0.60, .05*Math.sin(t*3)];
+  if(s==='paused') return [0.05, 0];
+  return [0.30, .02*Math.sin(t*1.3)];
+}
+let ORB_STATE='idle', LEVEL=0, LEVEL_TARGET=0;
+function pulseLevel(){ LEVEL=1; }   // a kick when she starts speaking
+const cv=document.getElementById('orb');
+const cx = cv.getContext('2d');   // canvas-2D orb (Strands removed)
+function resizeOrb(){
+  const wrap=cv.parentElement, d=Math.min(wrap.clientWidth, wrap.clientHeight)-20;
+  const s=Math.max(220, Math.min(420, d)), dpr=devicePixelRatio||1;
+  cv.width=s*dpr; cv.height=s*dpr; cv.style.width=cv.style.height=s+'px';
+  cx.setTransform(dpr,0,0,dpr,0,0); cv._s=s;
+}
+addEventListener('resize',resizeOrb);
+function drawOrb(t){
+  const size=cv._s, cxp=size/2, cyp=size/2;
+  const [r,g,b]=ORB_COLORS[ORB_STATE]||ORB_COLORS.idle;
+  const [spin,pulse]=stateParams(ORB_STATE,t);
+  const radius=size*BASE_R*(1+pulse+LEVEL*0.10), persp=radius*K;
+  const ry=t*spin, rx=t*spin*0.5;
+  const cry=Math.cos(ry),sry=Math.sin(ry),crx=Math.cos(rx),srx=Math.sin(rx);
+  const dot=size/360;
+  cx.clearRect(0,0,size,size);
+  // ambient halo
+  const grd=cx.createRadialGradient(cxp,cyp,radius*.4,cxp,cyp,radius*1.6);
+  grd.addColorStop(0,`rgba(${r*255|0},${g*255|0},${b*255|0},.10)`);
+  grd.addColorStop(1,`rgba(${r*255|0},${g*255|0},${b*255|0},0)`);
+  cx.fillStyle=grd; cx.beginPath(); cx.arc(cxp,cyp,radius*1.6,0,7); cx.fill();
+  for(const p of P){
+    const sp=Math.sin(p.phi),cp=Math.cos(p.phi);
+    let x=radius*sp*Math.cos(p.theta), y=radius*sp*Math.sin(p.theta), z=radius*cp;
+    [x,z]=[x*cry-z*sry, x*sry+z*cry];
+    [y,z]=[y*crx-z*srx, y*srx+z*crx];
+    const sc=persp/(persp+z);
+    const px=x*sc+cxp, py=y*sc+cyp, prad=p.size*dot*sc;
+    const depth=(z+radius)/(2*radius);
+    const a=Math.max(.2,Math.min(1,depth));
+    cx.fillStyle=`rgba(${r*255|0},${g*255|0},${b*255|0},${a})`;
+    cx.beginPath(); cx.arc(px,py,Math.max(prad,.4),0,7); cx.fill();
+  }
+}
+let t0=performance.now();
+function loop(now){
+  // audio-level envelope: flicker like speech while talking, settle otherwise
+  LEVEL_TARGET = (ORB_STATE==='talking') ? 0.45+0.55*Math.random()
+               : (ORB_STATE==='listening') ? 0.18 : 0;
+  LEVEL += (LEVEL_TARGET-LEVEL)*0.18;
+  drawOrb((now-t0)/1000); requestAnimationFrame(loop);
+}
+resizeOrb(); requestAnimationFrame(loop);
+
+function setState(s, activity){
+  ORB_STATE=s;
+  const accent=getComputedStyle(document.documentElement).getPropertyValue('--'+s)||'var(--idle)';
+  document.documentElement.style.setProperty('--accent',accent.trim());
+  document.getElementById('state-name').textContent=s;
+  document.getElementById('orb-state-label').textContent=s.toUpperCase();
+  if(activity!==undefined) document.getElementById('orb-activity').textContent=activity;
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   Rendering the three zones
+   ════════════════════════════════════════════════════════════════════════ */
+const el=id=>document.getElementById(id);
+let MODEL={...DEMO};
+
+function renderPermissions(){
+  const p=MODEL.permissions; const body=el('perm-body'); body.innerHTML='';
+  el('perm-count').textContent=`${p.pending.length} pending`;
+  el('pause-switch').setAttribute('aria-pressed', p.paused);
+  el('panic').setAttribute('aria-pressed', p.paused);
+  for(const c of p.pending){
+    const tier=['safe','confirm','blocked'][c.tier]||'confirm';
+    const div=document.createElement('div'); div.className='confirm';
+    div.innerHTML=`<div class="t">Zara wants to <b>${c.reason}</b></div>
+      <div class="d">${esc(c.summary)}</div>
+      <div class="acts">
+        <button class="btn deny">Deny</button>
+        <button class="btn allow">Allow once</button>
+        <button class="btn always" title="Remember this">Always</button>
+      </div>`;
+    div.querySelector('.deny').onclick=()=>respond(c.id,'deny');
+    div.querySelector('.allow').onclick=()=>respond(c.id,'allow');
+    div.querySelector('.always').onclick=()=>respond(c.id,'always');
+    body.appendChild(div);
+  }
+  const legend=document.createElement('div'); legend.className='tier-legend';
+  legend.innerHTML=`
+    <span class="tier"><i style="background:var(--ok)"></i>Tier 0 · auto</span>
+    <span class="tier"><i style="background:var(--warn)"></i>Tier 1 · confirm</span>
+    <span class="tier"><i style="background:var(--error)"></i>Tier 2 · blocked</span>`;
+  body.appendChild(legend);
+  if(p.allowed?.length){
+    const t=document.createElement('div'); t.style.cssText='font-size:11px;color:var(--text-muted);margin-top:6px';
+    t.textContent='Always-allowed'; body.appendChild(t);
+    const list=document.createElement('div'); list.className='allowed-list';
+    for(const a of p.allowed){
+      const chip=document.createElement('span'); chip.className='chip';
+      chip.innerHTML=`${esc(a)} <span class="x" title="Forget">✕</span>`;
+      chip.querySelector('.x').onclick=()=>{ p.allowed=p.allowed.filter(x=>x!==a); renderPermissions(); };
+      list.appendChild(chip);
+    }
+    body.appendChild(list);
+  }
+}
+function renderNotifications(){
+  const body=el('notif-body'); body.innerHTML=''; el('notif-count').textContent=MODEL.notifications.length;
+  if(!MODEL.notifications.length){ body.innerHTML='<div class="empty">All caught up.</div>'; return; }
+  const icons={skill:'🧩',agent:'🤝',warn:'⚠️',info:'•'};
+  for(const n of MODEL.notifications){
+    const d=document.createElement('div'); d.className='notif kind-'+(n.kind||'info');
+    d.innerHTML=`<div class="ic">${icons[n.kind]||'•'}</div>
+      <div><div class="txt">${n.html||esc(n.text||'')}</div><div class="when">${esc(n.when||'')}</div></div>`;
+    body.appendChild(d);
+  }
+}
+let SKILL_FILTER='all', SKILL_Q='';
+function renderSkills(){
+  const body=el('skill-body'); body.innerHTML='';
+  let list=MODEL.skills.filter(s=>{
+    if(SKILL_FILTER==='custom'&&s.kind!=='custom') return false;
+    if(SKILL_FILTER==='builtin'&&s.kind!=='builtin') return false;
+    if(SKILL_FILTER==='quarantined'&&s.status!=='quarantined') return false;
+    if(SKILL_Q && !(s.name+' '+s.desc).toLowerCase().includes(SKILL_Q)) return false;
+    return true;
+  });
+  el('skill-count').textContent=MODEL.skills.length;
+  if(!list.length){ body.innerHTML='<div class="empty">No skills match.</div>'; return; }
+  for(const s of list){
+    const q=s.status==='quarantined';
+    const div=document.createElement('div'); div.className='skill'+(q?' quarantined':'');
+    div.innerHTML=`<div class="row1"><span class="name">${esc(s.name)}</span>
+        <span class="badge ${q?'quar':'active'}">${q?'quarantined':'active'}</span></div>
+      <div class="desc">${esc(s.desc)}</div>
+      <div class="meta"><span class="tag cat">${esc(s.cat||'misc')}</span>
+        <span class="tag">${s.kind}</span>${(s.tags||[]).map(t=>`<span class="tag">#${esc(t)}</span>`).join('')}</div>
+      ${q?`<div class="acts"><button class="btn deny">Reject</button>
+            <button class="btn allow">Approve</button></div>`:''}`;
+    if(q){
+      div.querySelector('.deny').onclick=()=>skillAction(s.name,'reject');
+      div.querySelector('.allow').onclick=()=>skillAction(s.name,'approve');
+    }
+    body.appendChild(div);
+  }
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+/* ════════════════════════════════════════════════════════════════════════
+   Actions
+   ════════════════════════════════════════════════════════════════════════ */
+async function respond(id,decision){
+  MODEL.permissions.pending=MODEL.permissions.pending.filter(c=>c.id!==id);
+  if(decision==='always'){
+    const c=DEMO.permissions.pending.find(x=>x.id===id);
+  }
+  renderPermissions();
+  await API.permission(id,decision);
+}
+async function skillAction(name,action){
+  const s=MODEL.skills.find(x=>x.name===name); if(!s) return;
+  if(action==='approve'){ s.status='active'; pushNotif('info', `Approved skill <b>${esc(name)}</b>.`); }
+  if(action==='reject'){ MODEL.skills=MODEL.skills.filter(x=>x.name!==name);
+    pushNotif('info', `Rejected and removed <b>${esc(name)}</b>.`); }
+  renderSkills(); renderNotifications();
+  await API.skill(name,action);
+}
+function pushNotif(kind,html){ MODEL.notifications.unshift({kind,html,when:'just now'}); }
+function addMsg(role,text){
+  const tr=el('transcript'); const m=document.createElement('div');
+  m.className='msg '+(role==='user'?'you':'zara'); m.textContent=text; tr.appendChild(m);
+  tr.scrollTop=tr.scrollHeight;
+}
+
+async function sendText(text, speak){
+  addMsg('user',text);
+  setState('thinking','thinking…');
+  const res=await API.chat(text, speak);
+  const reply = res?.reply || (API.on ? "one sec — I couldn't reach my brain just then, try again."
+                                      : demoReply(text));
+  talk(reply);
+  return reply;
+}
+function talk(reply){
+  setState('talking', reply.slice(0,90));
+  pulseLevel();                         // make the orb visibly "speak"
+  addMsg('zara',reply);
+  setTimeout(()=>{ if(!JARVIS) setState('idle','resting — tap to talk'); },
+            1400+reply.length*40);
+}
+el('composer').addEventListener('submit', async e=>{
+  e.preventDefault(); const inp=el('msg'); const text=inp.value.trim(); if(!text) return;
+  inp.value=''; sendText(text, VOICE.tts && JARVIS);   // speak typed replies in Jarvis mode
+});
+function demoReply(t){
+  return "（demo）I'd handle “"+t+"” here — start web_server.py to wire my real brain, skills and permissions in.";
+}
+
+// ── push-to-talk: one mic turn (listen → think → speak) ─────────────────────
+let MIC_BUSY=false;
+el('mic').addEventListener('click', async function(){
+  if(MIC_BUSY || JARVIS) return;
+  if(!VOICE.stt && API.on){ pushNotif('warn', 'Voice input needs <b>vosk + a mic</b> — see stt.py setup.'); renderNotifications(); return; }
+  MIC_BUSY=true; this.classList.add('live'); setState('listening','listening…');
+  const res = await API.listen(6);
+  this.classList.remove('live'); MIC_BUSY=false;
+  if(res && res.status==='ok' && (res.text||'').trim()){
+    await sendText(res.text.trim(), VOICE.tts);          // her reply is spoken
+  } else {
+    setState('idle','resting — tap to talk');
+    pushNotif('info', res?.message || 'didn’t catch that'); renderNotifications();
+  }
+});
+
+// ── hands-free Jarvis mode: continuous listen → think → speak loop ──────────
+let JARVIS=false;
+el('jarvis').addEventListener('click', function(){
+  JARVIS=!JARVIS; this.classList.toggle('on', JARVIS);
+  if(JARVIS){
+    if(!VOICE.stt && API.on){ JARVIS=false; this.classList.remove('on');
+      pushNotif('warn','Hands-free needs <b>vosk + a mic</b> — see stt.py setup.'); renderNotifications(); return; }
+    document.getElementById('orb-activity').textContent='hands-free — just talk to me';
+    jarvisLoop();
+  } else {
+    setState('idle','resting — tap to talk');
+  }
+});
+async function jarvisLoop(){
+  while(JARVIS){
+    const r = await API.converse(6);
+    if(!JARVIS) break;
+    if(r && r.status==='ok'){
+      addMsg('user', r.heard); talk(r.reply);
+      await new Promise(s=>setTimeout(s, 1200+ (r.reply||'').length*35));  // let her finish speaking
+    } else {
+      await new Promise(s=>setTimeout(s, 600));   // silence → keep listening
+    }
+  }
+}
+el('panic').addEventListener('click', togglePause);
+el('pause-switch').addEventListener('click', togglePause);
+async function togglePause(){
+  MODEL.permissions.paused=!MODEL.permissions.paused;
+  setState(MODEL.permissions.paused?'paused':'idle',
+           MODEL.permissions.paused?'paused — all actions frozen':'resting — tap to talk');
+  renderPermissions();
+  await API.j('POST','/api/pause',{paused:MODEL.permissions.paused});
+}
+el('skill-search').addEventListener('input',e=>{SKILL_Q=e.target.value.toLowerCase();renderSkills();});
+el('skill-filters').addEventListener('click',e=>{
+  const b=e.target.closest('.fbtn'); if(!b) return;
+  document.querySelectorAll('.fbtn').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on'); SKILL_FILTER=b.dataset.f; renderSkills();
+});
+el('build-skill').addEventListener('click',()=>{
+  const inp=el('msg'); inp.value='build a skill that '; inp.focus();
+});
+
+/* ════════════════════════════════════════════════════════════════════════
+   Boot + live polling
+   ════════════════════════════════════════════════════════════════════════ */
+function applyVoice(){
+  const off = API.on && !VOICE.stt;     // server says no mic/stt
+  el('mic').classList.toggle('voice-off', off);
+  el('jarvis').classList.toggle('voice-off', off);
+  el('mic').title = off ? 'Voice input needs whisper/vosk + a mic (see stt.py)' : 'Push to talk';
+  el('jarvis').title = off ? 'Hands-free needs whisper/vosk + a mic (see stt.py)' : 'Hands-free (Jarvis mode)';
+}
+async function boot(){
+  const b=await API.bootstrap();
+  if(b){ MODEL={...MODEL,...b}; if(b.voice) VOICE={...VOICE,...b.voice}; }
+  setState(MODEL.state||'idle', MODEL.activity);
+  renderPermissions(); renderNotifications(); renderSkills(); applyVoice();
+  if(API.on) pollLoop();
+}
+async function pollLoop(){
+  while(API.on){
+    const e=await API.poll();
+    if(e){
+      if(e.state) setState(e.state, e.activity);
+      if(e.permissions) MODEL.permissions=e.permissions, renderPermissions();
+      if(e.notifications) MODEL.notifications=e.notifications, renderNotifications();
+      if(e.skills) MODEL.skills=e.skills, renderSkills();
+      if(e.voice){ VOICE={...VOICE,...e.voice}; applyVoice(); }
+    }
+    await new Promise(r=>setTimeout(r,1500));
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   Memory tab — Obsidian-style vault graph powered by force-graph (d3-force)
+   ════════════════════════════════════════════════════════════════════════ */
+// vivid categorical palette (well-separated for many communities)
+const GROUP_COLORS=['#4CC9F0','#F72585','#06D6A0','#FFBE0B','#3A86FF','#FB5607',
+  '#9D4EDD','#8AC926','#FF6B9D','#00BBF9','#F15BB5','#C1FBA4'];
+const groupColor={};
+function colorFor(g){ if(!(g in groupColor)) groupColor[g]=GROUP_COLORS[Object.keys(groupColor).length%GROUP_COLORS.length]; return groupColor[g]; }
+function idOf(x){ return x && (x.id!==undefined ? x.id : x); }
+function rgbOf(hex){ const h=hex.replace('#',''); return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)]; }
+function withAlpha(hex,a){ const [r,g,b]=rgbOf(hex); return `rgba(${r},${g},${b},${a})`; }
+function roundRect(ctx,x,y,w,h,r){ ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+
+let FG=null, G_LOADED=false, G_Q='', G_HOVER=null, G_HL=new Set();
+let NODES=[], NODES_BY_ID={}, NODES_BY_LABEL={}, SEL_ID=null;
+const fgEl=()=>document.getElementById('graph');
+// 'primary' = the browsable top-level entries shown in the index list
+const PRIMARY_KIND={memory:'file', code:'module'};
+
+function dimmed(n){
+  if(G_Q) return !n.label.toLowerCase().includes(G_Q);
+  if(G_HOVER) return !G_HL.has(n.id);
+  return false;
+}
+function neighbors(node){
+  const s=new Set([node.id]);
+  FG.graphData().links.forEach(l=>{ const a=idOf(l.source), b=idOf(l.target);
+    if(a===node.id) s.add(b); if(b===node.id) s.add(a); });
+  return s;
+}
+function sizeFG(){ if(!FG) return; const h=fgEl(); FG.width(h.clientWidth).height(h.clientHeight); }
+function refreshFG(){ if(!FG) return;   // re-apply accessors → repaint highlight
+  FG.nodeColor(FG.nodeColor()).linkColor(FG.linkColor()).linkWidth(FG.linkWidth()); }
+
+// graph source: 'memory' (notes/sections) or 'code' (codebase symbols)
+let GRAPH_SRC='memory', GRAPH_LOADED_SRC=null;
+const GRAPH_META={
+  memory:{title:'Memory vault', ep:'/api/memory/graph', note:'/api/memory/note',
+    stat:c=>`${c.files||0} notes · ${c.sections||0} sections · ${c.edges||0} links`},
+  code:{title:'Code graph', ep:'/api/code/graph', note:'/api/code/node',
+    stat:c=>`${c.modules||0} modules · ${c.symbols||0} symbols · ${c.edges||0} edges`},
+};
+async function loadGraph(force){
+  const meta=GRAPH_META[GRAPH_SRC];
+  el('graph-title').textContent=meta.title;
+  el('graph-stat').textContent='loading…';
+  let g=null;
+  for(let i=0;i<6 && !g;i++){                 // gateway/parse may still be warming up
+    g=await API.j('GET',meta.ep);
+    if(!g && API.on) await new Promise(r=>setTimeout(r,800)); else break;
+  }
+  if(!g||!g.nodes){ el('graph-stat').textContent=API.on?'no data':'(start web_server to load)';
+    g={nodes:[],edges:[],groups:[],counts:{}}; }
+  const nodes=g.nodes.map(n=>({...n, col:colorFor(n.group)}));
+  const links=g.edges.map(e=>({source:e.source, target:e.target, kind:e.kind}));
+  NODES=nodes; NODES_BY_ID={}; NODES_BY_LABEL={};
+  nodes.forEach(n=>{ NODES_BY_ID[n.id]=n; NODES_BY_LABEL[n.label.toLowerCase()]=n; });
+  // legend with per-group counts of primary nodes
+  const prim=PRIMARY_KIND[GRAPH_SRC], gcount={};
+  nodes.forEach(n=>{ if(n.kind===prim) gcount[n.group]=(gcount[n.group]||0)+1; });
+  const leg=el('graph-legend'); leg.innerHTML='';
+  (g.groups||[]).slice(0,10).forEach(grp=>{ const d=document.createElement('span'); d.className='leg';
+    d.innerHTML=`<i style="background:${colorFor(grp)}"></i>${grp}<b class="gn">${gcount[grp]||0}</b>`; leg.appendChild(d); });
+  el('graph-stat').textContent=meta.stat(g.counts||{});
+  buildFG(nodes, links);
+  renderIndex();
+  G_LOADED = nodes.length>0;
+  GRAPH_LOADED_SRC = G_LOADED ? GRAPH_SRC : null;
+}
+
+// ── left index: searchable, grouped list of primary nodes ────────────────
+function renderIndex(){
+  const host=el('index-list'); if(!host) return;
+  const prim=PRIMARY_KIND[GRAPH_SRC];
+  let items=NODES.filter(n=>n.kind===prim);
+  if(G_Q) items=items.filter(n=>n.label.toLowerCase().includes(G_Q));
+  if(!items.length){ host.innerHTML=`<div class="gi-empty">${NODES.length?'No matches':'Nothing loaded yet'}</div>`; return; }
+  // child counter (sections for memory, contained symbols for code)
+  const childCt={};
+  if(FG){ FG.graphData().links.forEach(l=>{ if(l.kind==='contains'){ const s=idOf(l.source); childCt[s]=(childCt[s]||0)+1; } }); }
+  const byGroup={};
+  items.forEach(n=>{ (byGroup[n.group]=byGroup[n.group]||[]).push(n); });
+  const frag=document.createDocumentFragment();
+  Object.keys(byGroup).sort().forEach(grp=>{
+    const gh=document.createElement('div'); gh.className='gi-group';
+    gh.innerHTML=`<i style="background:${colorFor(grp)}"></i>${grp}<span class="gn">${byGroup[grp].length}</span>`;
+    frag.appendChild(gh);
+    byGroup[grp].sort((a,b)=>a.label.localeCompare(b.label)).forEach(n=>{
+      const it=document.createElement('div'); it.className='gi-item'+(n.id===SEL_ID?' sel':'');
+      it.dataset.id=n.id;
+      const c=childCt[n.id]||0;
+      it.innerHTML=`<span class="dot" style="background:${n.col}"></span>`+
+        `<span class="lbl">${esc(n.label)}</span>`+(c?`<span class="ct">${c}</span>`:'');
+      it.addEventListener('click',()=>focusNode(n,true));
+      frag.appendChild(it);
+    });
+  });
+  host.innerHTML=''; host.appendChild(frag);
+}
+function esc(s){ return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// focus a node in the graph (+ optionally open its reader)
+function focusNode(n, open){
+  if(!n) return;
+  SEL_ID=n.id;
+  document.querySelectorAll('.gi-item').forEach(e=>e.classList.toggle('sel',e.dataset.id===n.id));
+  if(FG){
+    G_HOVER=n; G_HL=neighbors(n); refreshFG();
+    if(n.x!==undefined){ FG.centerAt(n.x,n.y,600); FG.zoom(2.6,600); }
+  }
+  if(open) openNote(n);
+}
+
+function buildFG(nodes, links){
+  const host=fgEl();
+  if(!FG){
+    const isLit=l=> G_HOVER && (idOf(l.source)===G_HOVER.id||idOf(l.target)===G_HOVER.id);
+    FG = ForceGraph()(host)
+      .backgroundColor('rgba(0,0,0,0)')
+      .nodeRelSize(4)
+      .nodeVal(n=>n.size||4)
+      .nodeLabel(()=>'')                                  // no native tooltip; we draw labels
+      // core circle is drawn by force-graph itself (stable hit-testing); we
+      // enhance it in 'after' mode. dim = fade to background.
+      .nodeColor(n=> dimmed(n) ? withAlpha(n.col,0.12) : n.col)
+      .linkColor(l=> isLit(l) ? 'rgba(201,184,255,0.55)'
+                   : (G_HOVER||G_Q) ? 'rgba(132,132,168,0.05)' : 'rgba(132,132,168,0.14)')
+      .linkWidth(l=> isLit(l) ? 1.6 : 0.6)
+      .nodeCanvasObjectMode(()=>'after')
+      .nodeCanvasObject((n,ctx,scale)=>{
+        const dim=dimmed(n), sel=(n.id===SEL_ID), hov=(n===G_HOVER);
+        const isPrimary=(n.kind===PRIMARY_KIND[GRAPH_SRC]);
+        const [cr,cg,cb]=rgbOf(n.col);
+        const base=Math.sqrt(n.size||4)*3;                // ≈ force-graph core radius
+        if(!dim && (sel||hov||isPrimary || (G_HOVER&&G_HL.has(n.id)))){
+          const lit=sel||hov;                              // soft aura (low-alpha disc → software-GL safe)
+          ctx.fillStyle=`rgba(${cr},${cg},${cb},${lit?0.14:0.08})`;
+          ctx.beginPath(); ctx.arc(n.x,n.y,base*(lit?2.4:1.9),0,7); ctx.fill();
+        }
+        if(!dim){                                          // bright inner highlight
+          ctx.beginPath(); ctx.arc(n.x-base*0.24,n.y-base*0.24,base*0.42,0,7);
+          ctx.fillStyle=`rgba(255,255,255,${(hov||sel)?0.85:0.26})`; ctx.fill();
+        }
+        if(hov||sel){                                      // selection / hover ring
+          ctx.beginPath(); ctx.arc(n.x,n.y,base+ (3/scale) + base*0.35,0,7);
+          ctx.strokeStyle= sel?'#ffffff':`rgba(${cr},${cg},${cb},0.9)`;
+          ctx.lineWidth=(sel?2:1.5)/scale; ctx.stroke();
+        }
+        const show = sel||hov||isPrimary || scale>2.4 || (G_Q && n.label.toLowerCase().includes(G_Q));
+        if(show){                                          // label with pill bg
+          const fs=(isPrimary?11:9.5)/scale;
+          ctx.font=`${fs}px Inter, system-ui, sans-serif`; ctx.textBaseline='middle';
+          const tx=n.x+base+4/scale, w=ctx.measureText(n.label).width, pad=3/scale, h=fs*1.55;
+          ctx.fillStyle=`rgba(8,8,16,${dim?0.2:0.6})`;
+          roundRect(ctx,tx-pad,n.y-h/2,w+pad*2,h,3/scale); ctx.fill();
+          ctx.fillStyle= dim?'rgba(220,216,245,0.28)':((sel||hov)?'#ffffff':'rgba(228,224,250,0.92)');
+          ctx.fillText(n.label,tx,n.y);
+        }
+      })
+      .onNodeHover(n=>{ G_HOVER=n; G_HL = n?neighbors(n):new Set();
+        fgEl().style.cursor=n?'pointer':'grab'; refreshFG(); })
+      .onNodeClick(n=>focusNode(n,true))
+      .onBackgroundClick(()=>{ G_HOVER=null; G_HL=new Set(); refreshFG(); closeNote(); });
+    FG.d3Force('charge').strength(-115).distanceMax(340);
+    FG.d3Force('link').distance(l=> l.kind==='contains'?22:72)
+                      .strength(l=> l.kind==='contains'?0.55:0.12);
+    FG.d3VelocityDecay(0.28);
+    FG.onEngineStop(()=>{ if(!FG._fitted){ FG.zoomToFit(500,64); FG._fitted=true; } });
+  }
+  FG._fitted=false;
+  sizeFG();
+  FG.graphData({nodes, links});
+  window.FG=FG;   // debug/snapshot hook
+}
+
+el('graph-search').addEventListener('input',e=>{ G_Q=e.target.value.toLowerCase().trim();
+  e.target.closest('.graph-search').classList.toggle('has',!!G_Q);
+  refreshFG(); renderIndex();
+  if(FG && G_Q){ const m=FG.graphData().nodes.find(n=>n.label.toLowerCase().includes(G_Q));
+    if(m){ FG.centerAt(m.x,m.y,500); FG.zoom(2.4,500); } }
+});
+el('gs-clear').addEventListener('click',()=>{ const i=el('graph-search'); i.value=''; G_Q='';
+  i.closest('.graph-search').classList.remove('has'); refreshFG(); renderIndex(); i.focus(); });
+el('graph-reset').addEventListener('click',()=>{ if(FG){ FG._fitted=false; FG.zoomToFit(500,60); }
+  G_HOVER=null; G_HL=new Set(); SEL_ID=null; refreshFG();
+  document.querySelectorAll('.gi-item.sel').forEach(e=>e.classList.remove('sel')); });
+el('graph-refresh').addEventListener('click',async()=>{ G_LOADED=false; await loadGraph(true); });
+
+// ── reader: render a clicked node (markdown for memory, code for code) ────
+async function openNote(n){
+  const p=el('note-panel'), meta=GRAPH_META[GRAPH_SRC];
+  el('note-title').textContent=n.label;
+  const kb=el('note-kind'); kb.textContent=n.kind; kb.style.background=n.col;
+  const deg=neighbors(n).size-1;
+  el('note-meta').textContent=`${n.group} · ${deg} connection${deg===1?'':'s'}`;
+  // connection chips → click to navigate
+  const lk=el('note-links'); lk.innerHTML='';
+  [...neighbors(n)].filter(id=>id!==n.id).map(id=>NODES_BY_ID[id]).filter(Boolean)
+    .sort((a,b)=>a.label.localeCompare(b.label)).slice(0,24).forEach(t=>{
+      const c=document.createElement('span'); c.className='nlink';
+      c.innerHTML=`<i style="background:${t.col}"></i><span>${esc(t.label)}</span>`;
+      c.title=`${t.kind} · ${t.group}`; c.addEventListener('click',()=>focusNode(t,true));
+      lk.appendChild(c);
+    });
+  el('note-body').innerHTML='<p style="color:var(--text-muted)">loading…</p>'; p.classList.add('open');
+  const r=await API.j('GET',meta.note+'?id='+encodeURIComponent(n.id));
+  const text=(r && (r.text||r.error)) || 'no content';
+  el('note-body').innerHTML = (GRAPH_SRC==='code') ? renderCode(text, r&&r.kind) : renderMd(text);
+  el('note-body').scrollTop=0;
+  el('note-body').querySelectorAll('.wlink').forEach(w=>w.addEventListener('click',()=>{
+    const t=NODES_BY_LABEL[(w.dataset.l||'').toLowerCase()]; if(t) focusNode(t,true); }));
+}
+function closeNote(){ el('note-panel').classList.remove('open'); SEL_ID=null;
+  document.querySelectorAll('.gi-item.sel').forEach(e=>e.classList.remove('sel')); }
+el('note-close').addEventListener('click', closeNote);
+
+// markdown-lite → HTML (headings, bold, code, lists, [[wikilinks]])
+function renderMd(src){
+  const lines=esc(src).split('\n'); let out='', inUl=false, inCode=false, buf=[];
+  const flushUl=()=>{ if(inUl){ out+='<ul>'+buf.join('')+'</ul>'; buf=[]; inUl=false; } };
+  for(let ln of lines){
+    if(/^```/.test(ln)){ flushUl(); if(inCode){ out+=buf.join('\n')+'</code></pre>'; buf=[]; inCode=false; }
+      else { out+='<pre><code>'; inCode=true; } continue; }
+    if(inCode){ buf.push(ln); continue; }
+    const inline=s=>s.replace(/\[\[([^\]]+)\]\]/g,(m,p)=>`<span class="wlink" data-l="${p.trim()}">${p.trim()}</span>`)
+      .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+      .replace(/`([^`]+)`/g,'<code>$1</code>');
+    const h=ln.match(/^(#{1,3})\s+(.*)/);
+    if(h){ flushUl(); out+=`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; continue; }
+    const li=ln.match(/^\s*[-*]\s+(.*)/);
+    if(li){ inUl=true; buf.push(`<li>${inline(li[1])}</li>`); continue; }
+    flushUl();
+    if(ln.trim()==='') continue;
+    out+=`<p>${inline(ln)}</p>`;
+  }
+  flushUl(); if(inCode) out+=buf.join('\n')+'</code></pre>';
+  return out||'<p style="color:var(--text-muted)">(empty)</p>';
+}
+// code node → docstring as prose + source as a code block
+function renderCode(text, kind){
+  text=String(text||''); const blocks=text.split('\n\n'); let head='', body=text;
+  const firstLine=(blocks[0]||'').split('\n')[0];
+  // first paragraph that isn't code-looking = docstring
+  if(blocks.length>1 && !/[(){};=]/.test(firstLine)){
+    head=`<p>${esc(blocks[0]).replace(/\n/g,' ')}</p>`; body=blocks.slice(1).join('\n\n'); }
+  return head+`<pre><code>${esc(body)}</code></pre>`;
+}
+
+document.querySelector('.tabs').addEventListener('click', async e=>{
+  const b=e.target.closest('.tab'); if(!b) return;
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('on')); b.classList.add('on');
+  const tab=b.dataset.tab, graph=(tab==='memory'||tab==='code');
+  document.body.classList.toggle('tab-graph', graph);
+  if(graph){
+    GRAPH_SRC=tab; closeNote();
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    if(GRAPH_LOADED_SRC!==GRAPH_SRC){ G_LOADED=false; await loadGraph(); } else sizeFG();
+    setTimeout(sizeFG, 250);
+  }
+});
+addEventListener('resize',()=>{ if(document.body.classList.contains('tab-graph')) sizeFG(); });
+// deep-link: open #memory / #code straight to that graph
+{ const h=location.hash.slice(1); if(h==='memory'||h==='code'){ const t=document.querySelector(`.tab[data-tab=${h}]`); if(t) t.click(); } }
+
+boot();
+</script>
+</body>
+</html>
