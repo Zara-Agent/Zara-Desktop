@@ -1,0 +1,18 @@
+# Zara Desktop Orb — Python dependencies.
+#
+# Most come from the system (apt) on Ubuntu, because this box's python3 has no
+# pip and GTK/GStreamer bindings are system packages. See install-deps.sh.
+#
+# System (apt):
+#   python3-gi          GTK/Gio/GLib bindings              (usually preinstalled)
+#   python3-gi-cairo    cairo<->GObject bridge (REQUIRED for any drawing)
+#   python3-cairo       pycairo                            (preinstalled)
+#   python3-pil         Pillow                             (preinstalled here)
+#   gir1.2-gst-*, gstreamer1.0-pipewire   screen frames + audio playback
+#   python3-requests    brain HTTP path                   (preinstalled)
+#   python3-aiohttp     in-process gateway (brain fallback)
+#   gnome-remote-desktop  provides the ScreenCast portal impl (service must run)
+#
+# pip (after python3-pip is installed):
+edge-tts        # TTS voice out
+vosk            # wake-word / speech-to-text (voice in)
