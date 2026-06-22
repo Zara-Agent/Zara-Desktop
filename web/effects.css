@@ -1,0 +1,55 @@
+/* effects.css — styles for the ReactBits-inspired effects (see effects.js) */
+
+/* ── GooeyNav (sliding pill + particle burst on the tabs) ───────────────── */
+.tabs.gooey { position: relative; }
+.tabs.gooey .tab { position: relative; z-index: 2; background: transparent !important; }
+.tabs.gooey .tab.on { color: #0a0a12; }
+.gooey-pill { position: absolute; left: 0; top: 0; z-index: 1; border-radius: 9px;
+  background: linear-gradient(135deg, var(--iris-bright), var(--iris)); pointer-events: none;
+  box-shadow: 0 0 16px color-mix(in srgb, var(--iris) 60%, transparent);
+  transition: transform .42s cubic-bezier(.34,1.56,.46,1), width .42s cubic-bezier(.34,1.56,.46,1), height .3s; }
+.gooey-particle { position: absolute; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--iris-bright); pointer-events: none; transform: translate(-50%, -50%);
+  animation: gooey-fly .65s ease-out forwards; }
+@keyframes gooey-fly { 0% { opacity: 1; transform: translate(-50%,-50%) translate(0,0) scale(1); }
+  100% { opacity: 0; transform: translate(-50%,-50%) translate(var(--ex), var(--ey)) scale(.2); } }
+
+/* ── GradualBlur (progressive blur strip along the bottom) ──────────────── */
+#fx-gradual-blur { position: fixed; left: 0; right: 0; bottom: 0; height: 110px; z-index: 1;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 35%, transparent 100%);
+          mask-image: linear-gradient(to top, #000 0%, #000 35%, transparent 100%);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+
+/* ── ProfileCard ────────────────────────────────────────────────────────── */
+#fx-pc-overlay { position: fixed; inset: 0; z-index: 10000; display: none;
+  align-items: center; justify-content: center; background: rgba(4,4,10,.62);
+  backdrop-filter: blur(6px); }
+#fx-pc-overlay.open { display: flex; animation: fx-fade .25s ease; }
+@keyframes fx-fade { from { opacity: 0; } to { opacity: 1; } }
+.fx-pc { position: relative; width: 320px; padding: 30px 26px 22px; border-radius: 22px;
+  background: linear-gradient(160deg, #1b1b2e, #111120 70%); border: 1px solid var(--stroke-soft, #3A3A56);
+  box-shadow: 0 30px 80px rgba(0,0,0,.6); text-align: center;
+  transform-style: preserve-3d; transition: transform .15s ease; overflow: hidden;
+  --mx: 50%; --my: 50%; }
+.fx-pc-shine { position: absolute; inset: 0; pointer-events: none; border-radius: 22px; mix-blend-mode: color-dodge;
+  background: radial-gradient(380px circle at var(--mx) var(--my),
+    rgba(139,123,255,.35), rgba(61,216,245,.18) 35%, transparent 60%); }
+.fx-pc-glare { position: absolute; inset: 0; pointer-events: none; border-radius: 22px; mix-blend-mode: overlay;
+  background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,.22), transparent 70%);
+  background-size: 200% 200%; background-position: var(--mx) var(--my); }
+.fx-pc-av { width: 96px; height: 96px; border-radius: 22px; object-fit: cover; background: #fff;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5); transform: translateZ(40px); }
+.fx-pc-name { margin-top: 14px; font-size: 22px; font-weight: 700; color: #fff; transform: translateZ(30px); }
+.fx-pc-title { font-size: 13px; color: var(--text-secondary, #A39CCB); margin-top: 2px; transform: translateZ(24px); }
+.fx-pc-meta { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 16px; transform: translateZ(18px); }
+.fx-pc-meta span { font-size: 11px; color: var(--text-secondary, #A39CCB);
+  background: rgba(255,255,255,.06); border: 1px solid var(--stroke-subtle, #222238);
+  padding: 4px 10px; border-radius: 999px; }
+.fx-pc-btn { margin-top: 20px; padding: 9px 22px; border-radius: 12px; border: 0; cursor: pointer;
+  font-size: 13px; font-weight: 600; color: #fff; transform: translateZ(30px);
+  background: linear-gradient(135deg, var(--iris), var(--iris-deep)); }
+.fx-pc-btn:hover { filter: brightness(1.1); }
+
+/* the strands canvas sits where the orb did */
+#orb.fx-strands { filter: drop-shadow(0 0 50px color-mix(in srgb, var(--accent) 30%, transparent)); }
