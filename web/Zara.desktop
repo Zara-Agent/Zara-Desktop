@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Zara
+GenericName=AI Companion
+Comment=Zara — voice AI companion (orb, skills, permissions)
+Exec=/home/saxil/Desktop/Zara/zara-desktop/web/zara-web.sh
+Icon=/home/saxil/Desktop/Zara/zara-desktop/web/zara-logo.png
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=Zara
+Keywords=zara;ai;assistant;jarvis;voice;orb;
