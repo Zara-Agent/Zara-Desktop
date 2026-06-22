@@ -1,0 +1,19 @@
+[Unit]
+Description=Zara Desktop Orb
+# Only start once the graphical session (GNOME) is up, and after the input
+# daemon so her cursor/keyboard tools work from the first turn.
+After=graphical-session.target ydotoold.service
+Wants=ydotoold.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/Desktop/Zara/zara-desktop/run.sh
+# Restart on crash, but a deliberate right-click "Quit" exits 0 and stays quit.
+Restart=on-failure
+RestartSec=3
+# run.sh autodetects DISPLAY/DBUS, but pass the obvious ones through too.
+Environment=GDK_BACKEND=x11
+
+[Install]
+WantedBy=graphical-session.target

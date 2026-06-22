@@ -1,0 +1,12 @@
+[Unit]
+Description=ydotool daemon (virtual input for the Zara orb)
+After=graphical-session.target
+
+[Service]
+# Socket world-readable so the orb (same user) can talk to it without sudo.
+ExecStart=/usr/local/bin/ydotoold --socket-path=%t/.ydotool_socket --socket-perm=0660
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
