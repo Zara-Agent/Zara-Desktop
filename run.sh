@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Launch Zara.
+#   default        → the web UI window  (orb · Memory · Code tabs, Strands,
+#                     voice, effects) served on http://localhost:8079
+#   ZARA_UI=gtk    → the legacy floating GTK orb pet (main.py)
+# Notes:
+# - GDK_BACKEND=x11 routes the window through XWayland on GNOME/Mutter.
+# - PYTHONPATH includes the repo root so `core`, `tools`, `gateway`, etc. import.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+
+export GDK_BACKEND="${GDK_BACKEND:-x11}"
+export PYTHONPATH="$HERE:$REPO:${PYTHONPATH:-}"
+
+# ── graphical-session env autodetect ──────────────────────────────────────────
+# When launched from a terminal these are already set. When launched from a
+# detached shell / systemd / cron they may be missing, and a GTK app with no
+# DISPLAY/DBUS exits immediately. Fill in sane defaults from the live session so
+# the orb starts reliably regardless of how it was invoked.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+
+# DISPLAY: prefer an existing value; else pick the first live X/XWayland socket
+# (covers :0, :1, …). ydotool/GTK both want this set.
+if [ -z "${DISPLAY:-}" ]; then
+    for _x in /tmp/.X11-unix/X*; do
+        [ -e "$_x" ] || continue
+        export DISPLAY=":${_x##*/X}"
+        break
+    done
+    export DISPLAY="${DISPLAY:-:0}"
+fi
+
+# Wayland socket (so a native-Wayland fallback also works if XWayland is absent).
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    for _w in "$XDG_RUNTIME_DIR"/wayland-*; do
+        case "$_w" in *.lock) continue;; esac
+        [ -S "$_w" ] && { export WAYLAND_DISPLAY="${_w##*/}"; break; }
+    done
+fi
+
+# The repo defaults its data/memory/voice dirs to Termux (/data/data/...,
+# /sdcard) paths. On the desktop, point them under ~/.zara-orb so importing
+# core.config doesn't try to mkdir Android paths.
+ZARA_HOME="${ZARA_ORB_HOME:-$HOME/.zara-orb}"
+export AGENT_DATA_DIR="${AGENT_DATA_DIR:-$ZARA_HOME/agent_data}"
+export AGENT_MEMORY_DIR="${AGENT_MEMORY_DIR:-$ZARA_HOME/zara_memory}"
+export AGENT_SKILLS_DIR="${AGENT_SKILLS_DIR:-$ZARA_HOME/agent_skills}"
+export VOICE_DIR="${VOICE_DIR:-$ZARA_HOME/voice}"
+export VOSK_MODEL_PATH="${VOSK_MODEL_PATH:-$ZARA_HOME/vosk-model}"
+mkdir -p "$ZARA_HOME"
+
+cd "$HERE"
+if [ "${ZARA_UI:-web}" = "gtk" ]; then
+    exec python3 main.py "$@"        # legacy floating GTK orb pet
+fi
+exec python3 web/launch.py "$@"      # web UI (orb + Memory/Code tabs + effects)
