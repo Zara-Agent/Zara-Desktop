@@ -9,13 +9,18 @@ which sorts it into three tiers (Balanced autonomy):
   TIER 2 (block)   : destructive / privileged       -> refuse unless an
                      explicit env unlock is set, and even then confirm.
 
-It reuses the repo's hardened primitives:
-  - core.safe_exec.validate  -> is a shell command on the safe allowlist?
-  - core.security.sanitize_command / DANGEROUS_PATTERNS -> is it destructive?
-  - core.security.is_path_safe -> is a path inside allowed roots?
+Classification is intentionally permissive ("just do it" autonomy): shell
+commands are tiered by pattern match — privilege/catastrophic → BLOCK,
+destructive/install/remote-exec (rm, dd, apt install, curl|sh) → CONFIRM,
+everything else → ALLOW. This is NOT an allowlist sandbox: the orb (unlike the
+coder agent, which IS locked down via core.safe_exec) is trusted to run general
+commands on the machine. The real backstops are: privilege escalation still
+needs the OS sudo/keyring, the pattern blocks catastrophic damage, and
+panic/pause freezes everything instantly.
 
-Cross-cutting rails: an append-only audit log, a persisted always-allow
-policy, and a panic/pause switch that freezes ALL actions.
+Cross-cutting rails: a size-capped audit log, a persisted always-allow policy
+(keyed on the exact command, so grants aren't over-broad), and a panic/pause
+switch that freezes ALL actions.
 
 The UI registers a confirm callback via `set_confirm_handler`. Without one,
 Tier-1 actions are denied (fail safe).
@@ -61,6 +66,11 @@ _DESTRUCTIVE_RES = [
     re.compile(r"\b(shred|truncate)\b"),
     re.compile(r"\bgit\b.*\breset\b.*--hard|\bgit\b.*\bclean\b.*-\w*f"),
 ]
+# REMOTE-EXEC — "download something and run it" (curl|sh, wget|bash, fetch|python):
+# the classic RCE one-liner. CONFIRM (tier 1) so it can't slip through as tier 0.
+_NETEXEC_RE = re.compile(
+    r"\b(curl|wget|fetch)\b[^|]*\|\s*(sudo\s+)?(ba|z|d)?sh\b"
+    r"|\b(curl|wget|fetch)\b[^|]*\|\s*(python3?|perl|ruby|node)\b")
 
 
 def _is_catastrophic(cmd: str) -> bool:
@@ -112,8 +122,8 @@ class Broker:
         cmd = command.strip()
         if _PRIVILEGE_RE.search(cmd) or _is_catastrophic(cmd):
             return Decision(BLOCK, 2, "privileged / catastrophic command", f"run: {cmd}")
-        if _is_destructive(cmd) or _INSTALL_RE.search(cmd):
-            return Decision(CONFIRM, 1, "destructive / install command", f"run: {cmd}")
+        if _is_destructive(cmd) or _INSTALL_RE.search(cmd) or _NETEXEC_RE.search(cmd):
+            return Decision(CONFIRM, 1, "destructive / install / remote-exec command", f"run: {cmd}")
         return Decision(ALLOW, 0, "command", f"run: {cmd}")
 
     def classify_path_write(self, path: str, op: str) -> Decision:
@@ -221,6 +231,10 @@ class Broker:
     def _audit(self, verdict: str, summary: str, tier: int) -> None:
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{verdict}\tT{tier}\t{summary}\n"
         try:
+            # cap growth: when the log passes 1MB, keep only the most recent ~half
+            if _AUDIT.exists() and _AUDIT.stat().st_size > 1_000_000:
+                tail = _AUDIT.read_text(errors="ignore").splitlines(keepends=True)[-5000:]
+                _AUDIT.write_text("".join(tail))
             with _AUDIT.open("a") as f:
                 f.write(line)
         except Exception:  # noqa: BLE001

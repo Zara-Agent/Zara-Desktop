@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -44,6 +45,15 @@ from pathlib import Path
 logger = logging.getLogger("zara-orb.web")
 
 PORT = int(os.environ.get("ORB_WEB_PORT", "8079"))
+# Bind to loopback only — the orb window loads http://localhost, so there is no
+# reason to expose her agent (which can run shell commands) to the LAN. Override
+# with ORB_WEB_HOST=0.0.0.0 only if you deliberately want remote access.
+HOST = os.environ.get("ORB_WEB_HOST", "127.0.0.1")
+# Per-launch token: mutating requests (POST/DELETE) must carry it in the
+# X-Zara-Token header. The served page is templated with it, so the local UI
+# has it; a malicious web page you visit cannot read it (cross-origin) and so
+# cannot drive her actions via your browser. Reads stay open (loopback only).
+_TOKEN = secrets.token_urlsafe(18)
 _WEB_DIR = Path(__file__).resolve().parent / "web"
 
 # Persisted chat transcript: survives window reloads/restarts so the thread is
@@ -272,7 +282,9 @@ async def _index(request):
     f = _WEB_DIR / "index.html"
     if not f.exists():
         return web.Response(status=404, text="web/index.html missing")
-    return web.FileResponse(f)
+    # inject the per-launch token so the local UI can authenticate its writes
+    html = f.read_text("utf-8").replace("__ZARA_TOKEN__", _TOKEN)
+    return web.Response(text=html, content_type="text/html")
 
 
 def _snapshot_payload():
@@ -497,7 +509,10 @@ async def _skill(request):
                 ok = True
     except Exception as e:  # noqa: BLE001
         logger.warning("skill action failed: %s", e)
-    _notify(f"{action.title()}d skill <b>{name}</b>.", "skill")
+    if ok:
+        _notify(f"{action.title()}d skill <b>{name}</b>.", "skill")
+    else:
+        _notify(f"Couldn't {action} skill <b>{name}</b>.", "warn")
     return web.json_response({"ok": ok})
 
 
@@ -516,21 +531,28 @@ async def _pause(request):
     return web.json_response({"ok": True, "paused": paused})
 
 
+_MEM_CACHE = {"graph": None}
+
+
 async def _memory_graph(request):
-    """Obsidian-style node/edge graph of Zara's markdown memory."""
+    """Obsidian-style node/edge graph of Zara's markdown memory. Cached (it
+    re-parses every note); ?refresh=1 rebuilds."""
     from aiohttp import web
     loop = asyncio.get_running_loop()
+    if request.query.get("refresh"):
+        _MEM_CACHE["graph"] = None
 
     def build():
-        try:
-            import memory_graph
-            return memory_graph.build_graph()
-        except Exception as e:  # noqa: BLE001
-            logger.warning("memory graph failed: %s", e)
-            return {"nodes": [], "edges": [], "groups": [], "error": str(e)}
+        if _MEM_CACHE["graph"] is None:
+            try:
+                import memory_graph
+                _MEM_CACHE["graph"] = memory_graph.build_graph()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("memory graph failed: %s", e)
+                return {"nodes": [], "edges": [], "groups": [], "error": str(e)}
+        return _MEM_CACHE["graph"]
 
-    g = await loop.run_in_executor(_POOL, build)
-    return web.json_response(g)
+    return web.json_response(await loop.run_in_executor(_POOL, build))
 
 
 _CODE_CACHE = {"graph": None}
@@ -676,6 +698,18 @@ async def _json(request) -> dict:
 
 def _make_app():
     from aiohttp import web
+
+    @web.middleware
+    async def _auth(request, handler):
+        # Mutating calls must carry the per-launch token. Reads (GET, incl. the
+        # SSE stream which can't send custom headers) are open — they only
+        # expose local state over loopback, and CORS stops a remote page reading
+        # them. This blocks a malicious site from POSTing actions to localhost.
+        if request.method in ("POST", "DELETE") and request.path.startswith("/api/"):
+            if request.headers.get("X-Zara-Token") != _TOKEN:
+                return web.json_response({"error": "forbidden"}, status=403)
+        return await handler(request)
+
     @web.middleware
     async def _no_cache(request, handler):
         resp = await handler(request)
@@ -688,7 +722,7 @@ def _make_app():
             pass
         return resp
 
-    app = web.Application(middlewares=[_no_cache])
+    app = web.Application(middlewares=[_auth, _no_cache])
     app.router.add_get("/", _index)
     app.router.add_get("/api/bootstrap", _bootstrap)
     app.router.add_get("/api/events", _events)
@@ -763,7 +797,7 @@ def start() -> None:
         _LOOP = loop   # worker threads schedule SSE sends onto this loop
         runner = web.AppRunner(_make_app())
         loop.run_until_complete(runner.setup())
-        site = web.TCPSite(runner, "0.0.0.0", PORT)
+        site = web.TCPSite(runner, HOST, PORT)
         try:
             loop.run_until_complete(site.start())
         except Exception as e:  # noqa: BLE001

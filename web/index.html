@@ -165,6 +165,10 @@
     font-weight:600}
   .orb-state .a{font-size:13px;color:var(--text-secondary);margin-top:6px;min-height:18px;
     max-width:420px}
+  .clear-chat{position:absolute;top:2%;right:16px;z-index:6;background:var(--bg-surface);
+    color:var(--text-muted);border:1px solid var(--stroke-soft);border-radius:10px;
+    font-size:11px;padding:3px 10px;cursor:pointer}
+  .clear-chat:hover{color:var(--text-secondary);border-color:var(--stroke)}
   .transcript{position:absolute;top:2%;width:min(70%,520px);display:flex;flex-direction:column;
     gap:8px;max-height:34%;overflow:auto;}
   .msg{font-size:13.5px;max-width:80%;padding:9px 13px;border-radius:14px;line-height:1.45}
@@ -345,6 +349,7 @@
 
   <!-- ── center: the orb ──────────────────────────────────────────────── -->
   <main class="center">
+    <button id="clear-chat" class="clear-chat" title="Clear conversation" hidden>clear</button>
     <div class="transcript" id="transcript"></div>
     <div class="orb-wrap">
       <canvas id="orb" width="380" height="380"></canvas>
@@ -425,6 +430,9 @@
    API client — talks to web_server.py; falls back to live demo data so the
    page is fully interactive even when opened directly (file://).
    ════════════════════════════════════════════════════════════════════════ */
+// per-launch auth token, templated into the page by web_server._index. Sent on
+// mutating calls so only the local UI (not a random site you visit) can act.
+const ZARA_TOKEN = "__ZARA_TOKEN__";
 const API = {
   // served over http → live mode (stays live; transient errors don't drop us to
   // demo). Only a file:// open starts in demo mode.
@@ -432,7 +440,8 @@ const API = {
   async j(method, path, body){
     if(!this.on) return null;
     try{
-      const r = await fetch(path, {method, headers:{'Content-Type':'application/json'},
+      const r = await fetch(path, {method,
+        headers:{'Content-Type':'application/json', 'X-Zara-Token': ZARA_TOKEN},
         body: body?JSON.stringify(body):undefined});
       if(!r.ok) throw 0; return await r.json();
     }catch(e){ return null; }   // transient failure: this call returns null; keep trying
@@ -634,9 +643,6 @@ function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','
    ════════════════════════════════════════════════════════════════════════ */
 async function respond(id,decision){
   MODEL.permissions.pending=MODEL.permissions.pending.filter(c=>c.id!==id);
-  if(decision==='always'){
-    const c=DEMO.permissions.pending.find(x=>x.id===id);
-  }
   renderPermissions();
   await API.permission(id,decision);
 }
@@ -650,11 +656,16 @@ async function skillAction(name,action){
 }
 function pushNotif(kind,html){ MODEL.notifications.unshift({kind,html,when:'just now'}); }
 function scrollTr(){ const tr=el('transcript'); tr.scrollTop=tr.scrollHeight; }
+function updateClearBtn(){ el('clear-chat').hidden = el('transcript').children.length===0; }
 function addMsg(role,text){
   const tr=el('transcript'); const m=document.createElement('div');
   m.className='msg '+(role==='user'?'you':'zara'); m.textContent=text; tr.appendChild(m);
-  scrollTr(); return m;
+  scrollTr(); updateClearBtn(); return m;
 }
+el('clear-chat').addEventListener('click', async ()=>{
+  el('transcript').innerHTML=''; updateClearBtn();
+  await API.clearHistory();
+});
 // a placeholder Zara bubble: animated dots while she thinks, with a live
 // progress line underneath (fed by SSE 'state' events — her real tool steps).
 function addTyping(){
