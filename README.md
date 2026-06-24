@@ -21,6 +21,12 @@ Two ways to run her:
 
 - 🟠 **Live orb** — animated canvas particle-sphere that reacts to her state
   (idle / listening / thinking / talking).
+- ⚡ **Live push (SSE)** — the UI is pushed every state / notification /
+  permission / skill change instantly over `GET /api/stream` (no polling). Her
+  replies **typewriter** in and her live tool-progress ("reading config.py…")
+  shows as she works — thinking out loud. Falls back to polling if SSE drops.
+- 💬 **Persistent chat** — the transcript is saved to `~/.zara-orb/orb_chat.json`,
+  so reloading the window keeps the thread (`GET`/`DELETE /api/history`).
 - 🗣️ **Voice (Jarvis mode)** — push-to-talk or hands-free continuous loop.
   STT via faster-whisper → vosk; TTS via kokoro → edge-tts → phone.
 - 🧠 **Shared brain & memory** — routes through the same persona + memory the
@@ -103,7 +109,18 @@ for the exact apt + pip lists.
 pip install --user --break-system-packages faster-whisper kokoro soundfile
 ```
 
+**Live, endpointed capture.** `stt.py` streams the mic and **stops as soon as
+you stop talking** (energy-based voice-activity detection) rather than recording
+a fixed block — so a 2-second command transcribes in ~2s. It reads raw PCM from
+`arecord` straight into the recognizer (no temp WAV) and the model is **warmed at
+startup** so the first utterance isn't slow. With live capture, the `seconds`
+arg is the *start* timeout (how long to wait for you to begin); once you do, it
+records until you pause. Falls back to fixed-length WAV recording (pw-record) if
+raw streaming isn't available.
+
 Env knobs: `STT_BACKEND=whisper|vosk|auto`, `WHISPER_MODEL=base`,
+`STT_SILENCE_END=0.7` (pause that ends a turn, s), `STT_MAX_SECONDS=15` (hard
+cap), `STT_VAD_FACTOR=2.6` (speech = factor × noise floor),
 `KOKORO_VOICE=af_heart`, `KOKORO_LANG=a`. If nothing is installed the voice
 buttons dim and typing still works.
 
