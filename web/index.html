@@ -170,6 +170,13 @@
   .msg{font-size:13.5px;max-width:80%;padding:9px 13px;border-radius:14px;line-height:1.45}
   .msg.zara{align-self:flex-start;background:#1c1c2a;border-top-left-radius:5px}
   .msg.you{align-self:flex-end;background:var(--iris-deep);border-top-right-radius:5px;color:#fff}
+  .msg.zara.typing{display:flex;gap:5px;align-items:center}
+  .msg.zara .dots{display:inline-flex;gap:4px}
+  .msg.zara .dots i{width:6px;height:6px;border-radius:50%;background:var(--text-secondary);
+    display:inline-block;animation:blink 1.2s infinite both}
+  .msg.zara .dots i:nth-child(2){animation-delay:.2s} .msg.zara .dots i:nth-child(3){animation-delay:.4s}
+  @keyframes blink{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-2px)}}
+  .msg .progress{display:block;font-size:11px;color:var(--text-muted);margin-top:4px;font-style:italic}
 
   .composer{flex:0 0 auto;width:min(92%,560px);margin:0 auto 6px;display:flex;gap:10px;
     align-items:center;background:var(--bg-glass);border:1px solid var(--stroke-soft);
@@ -432,6 +439,8 @@ const API = {
   },
   bootstrap(){ return this.j('GET','/api/bootstrap'); },
   poll(){ return this.j('GET','/api/events'); },
+  history(){ return this.j('GET','/api/history'); },
+  clearHistory(){ return this.j('DELETE','/api/history'); },
   chat(m,speak){ return this.j('POST','/api/chat',{message:m,speak:!!speak}); },
   listen(seconds){ return this.j('POST','/api/listen',{seconds:seconds||6}); },
   converse(seconds){ return this.j('POST','/api/converse',{seconds:seconds||6}); },
@@ -529,6 +538,8 @@ function setState(s, activity){
   document.getElementById('state-name').textContent=s;
   document.getElementById('orb-state-label').textContent=s.toUpperCase();
   if(activity!==undefined) document.getElementById('orb-activity').textContent=activity;
+  // mirror her live tool-progress into the pending chat bubble
+  if((s==='thinking'||s==='talking') && activity) showProgress(activity);
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -638,25 +649,51 @@ async function skillAction(name,action){
   await API.skill(name,action);
 }
 function pushNotif(kind,html){ MODEL.notifications.unshift({kind,html,when:'just now'}); }
+function scrollTr(){ const tr=el('transcript'); tr.scrollTop=tr.scrollHeight; }
 function addMsg(role,text){
   const tr=el('transcript'); const m=document.createElement('div');
   m.className='msg '+(role==='user'?'you':'zara'); m.textContent=text; tr.appendChild(m);
-  tr.scrollTop=tr.scrollHeight;
+  scrollTr(); return m;
+}
+// a placeholder Zara bubble: animated dots while she thinks, with a live
+// progress line underneath (fed by SSE 'state' events — her real tool steps).
+function addTyping(){
+  const tr=el('transcript'); const m=document.createElement('div');
+  m.className='msg zara typing';
+  m.innerHTML='<span class="dots"><i></i><i></i><i></i></span><span class="progress"></span>';
+  tr.appendChild(m); scrollTr(); return m;
+}
+// reveal `text` into a bubble progressively (typewriter), then settle.
+function revealInto(m, text){
+  m.classList.remove('typing'); m.innerHTML='';
+  const speed=Math.max(1, Math.round(text.length/140)); let i=0;
+  (function step(){
+    i+=speed; m.textContent=text.slice(0,i); scrollTr();
+    if(i<text.length) setTimeout(step,16); else m.textContent=text;
+  })();
+}
+let LIVE_BUBBLE=null;   // the bubble currently waiting on a reply
+function showProgress(activity){
+  if(!LIVE_BUBBLE || !activity) return;
+  const p=LIVE_BUBBLE.querySelector('.progress'); if(p) p.textContent=activity;
+  scrollTr();
 }
 
 async function sendText(text, speak){
   addMsg('user',text);
   setState('thinking','thinking…');
+  const bubble=addTyping(); LIVE_BUBBLE=bubble;
   const res=await API.chat(text, speak);
+  if(LIVE_BUBBLE===bubble) LIVE_BUBBLE=null;
   const reply = res?.reply || (API.on ? "one sec — I couldn't reach my brain just then, try again."
                                       : demoReply(text));
-  talk(reply);
+  talk(reply, bubble);
   return reply;
 }
-function talk(reply){
+function talk(reply, bubble){
   setState('talking', reply.slice(0,90));
   pulseLevel();                         // make the orb visibly "speak"
-  addMsg('zara',reply);
+  if(bubble) revealInto(bubble, reply); else { const m=addMsg('zara',''); revealInto(m,reply); }
   setTimeout(()=>{ if(!JARVIS) setState('idle','resting — tap to talk'); },
             1400+reply.length*40);
 }
@@ -738,24 +775,49 @@ function applyVoice(){
   el('mic').title = off ? 'Voice input needs whisper/vosk + a mic (see stt.py)' : 'Push to talk';
   el('jarvis').title = off ? 'Hands-free needs whisper/vosk + a mic (see stt.py)' : 'Hands-free (Jarvis mode)';
 }
-async function boot(){
-  const b=await API.bootstrap();
-  if(b){ MODEL={...MODEL,...b}; if(b.voice) VOICE={...VOICE,...b.voice}; }
+function applySnapshot(b){
+  if(!b) return;
+  MODEL={...MODEL,...b};
+  if(b.voice) VOICE={...VOICE,...b.voice};
   setState(MODEL.state||'idle', MODEL.activity);
   renderPermissions(); renderNotifications(); renderSkills(); applyVoice();
-  if(API.on) pollLoop();
+}
+async function loadHistory(){
+  if(!API.on) return;
+  const h=await API.history();
+  if(h && h.messages) for(const m of h.messages) addMsg(m.role==='user'?'user':'zara', m.text);
+}
+async function boot(){
+  const b=await API.bootstrap();
+  if(b) applySnapshot(b);
+  else { setState(MODEL.state||'idle', MODEL.activity);
+         renderPermissions(); renderNotifications(); renderSkills(); applyVoice(); }
+  await loadHistory();
+  if(API.on) startStream();
+}
+const safeJSON=s=>{ try{return JSON.parse(s);}catch(e){return null;} };
+// Live push via SSE — instant updates, no polling. Falls back to the legacy
+// poll only if SSE is unavailable or never connects.
+let ES=null, SSE_OK=false;
+function startStream(){
+  if(!window.EventSource){ pollLoop(); return; }
+  try{ ES=new EventSource('/api/stream'); }catch(e){ pollLoop(); return; }
+  ES.addEventListener('snapshot', e=>applySnapshot(safeJSON(e.data)));
+  ES.addEventListener('state', e=>{ const d=safeJSON(e.data); if(d) setState(d.state, d.activity); });
+  ES.addEventListener('notifs', e=>{ const d=safeJSON(e.data); if(d){ MODEL.notifications=d; renderNotifications(); } });
+  ES.addEventListener('perms', e=>{ const d=safeJSON(e.data); if(d){ MODEL.permissions=d; renderPermissions(); } });
+  ES.addEventListener('voice', e=>{ const d=safeJSON(e.data); if(d){ VOICE={...VOICE,...d}; applyVoice(); } });
+  ES.addEventListener('skills', e=>{ const d=safeJSON(e.data); if(d){ MODEL.skills=d; renderSkills(); } });
+  ES.onopen=()=>{ SSE_OK=true; };
+  // EventSource auto-reconnects after it has connected once; only if it NEVER
+  // connects do we drop to polling so the UI still updates.
+  ES.onerror=()=>{ if(!SSE_OK){ try{ES.close();}catch(_){} ES=null; pollLoop(); } };
 }
 async function pollLoop(){
-  while(API.on){
+  while(API.on && !SSE_OK){
     const e=await API.poll();
-    if(e){
-      if(e.state) setState(e.state, e.activity);
-      if(e.permissions) MODEL.permissions=e.permissions, renderPermissions();
-      if(e.notifications) MODEL.notifications=e.notifications, renderNotifications();
-      if(e.skills) MODEL.skills=e.skills, renderSkills();
-      if(e.voice){ VOICE={...VOICE,...e.voice}; applyVoice(); }
-    }
-    await new Promise(r=>setTimeout(r,1500));
+    if(e) applySnapshot(e);
+    await new Promise(r=>setTimeout(r,2000));
   }
 }
 

@@ -15,8 +15,12 @@ degrades gracefully and the front-end falls back to its built-in demo data, so
 the page is always interactive.
 
   GET  /                     -> the UI
-  GET  /api/bootstrap        -> {state, permissions, notifications, skills}
-  GET  /api/events           -> {state, permissions, notifications, skills}  (poll)
+  GET  /api/bootstrap        -> {state, permissions, notifications, skills, voice}
+  GET  /api/events           -> same snapshot  (legacy poll; fallback only)
+  GET  /api/stream           -> Server-Sent Events: snapshot then live deltas
+                                (state / notifs / perms / voice / skills)
+  GET  /api/history          -> {messages}  (persisted transcript)
+  DELETE /api/history        -> clear the transcript
   POST /api/chat   {message} -> {reply}
   POST /api/permission {id, decision: allow|deny|always}
   POST /api/skill  {name, action: approve|reject}
@@ -28,6 +32,7 @@ Or from main.py:  import web_server; web_server.start()
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -40,6 +45,13 @@ logger = logging.getLogger("zara-orb.web")
 
 PORT = int(os.environ.get("ORB_WEB_PORT", "8079"))
 _WEB_DIR = Path(__file__).resolve().parent / "web"
+
+# Persisted chat transcript: survives window reloads/restarts so the thread is
+# never lost. Lives next to the orb's data dir (~/.zara-orb) — NOT the agent's
+# cross-device memory (that's separate; this is just the on-screen transcript).
+_DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR", str(Path.home() / ".zara-orb" / "agent_data")))
+_HIST_FILE = _DATA_DIR.parent / "orb_chat.json"
+_HIST_MAX = 300
 
 # A dedicated pool for blocking work (agent.act). The loop's *default* executor
 # is unreliable on a manually-created loop run via run_forever in a daemon
@@ -55,9 +67,72 @@ _LAST_POLL = 0.0                 # monotonic time the web UI last polled
 _PREV_CONFIRM = None             # the handler we displaced (e.g. the GTK dialog)
 _WEB_ACTIVE_WINDOW = 6.0         # a client polling within this many seconds = "open"
 
+# ── live push (SSE) ──────────────────────────────────────────────────────────
+# Subscriber queues fed by _publish(); each open /api/stream connection drains
+# one. _LOOP is the server's event loop, captured in run() so worker threads can
+# schedule sends onto it thread-safely.
+_LOOP: "asyncio.AbstractEventLoop | None" = None
+_SSE_SUBS: "set[asyncio.Queue]" = set()
+
+# ── persisted chat transcript ────────────────────────────────────────────────
+_HISTORY: list[dict] = []
+
 
 def _web_is_active() -> bool:
-    return (time.monotonic() - _LAST_POLL) < _WEB_ACTIVE_WINDOW
+    # An open SSE connection means the page is up; fall back to the poll
+    # timestamp for clients on the polling path.
+    return bool(_SSE_SUBS) or (time.monotonic() - _LAST_POLL) < _WEB_ACTIVE_WINDOW
+
+
+def _publish(event: str, data) -> None:
+    """Push an event to every open SSE client. Thread-safe: schedules the
+    enqueue onto the server loop, so it's callable from any worker thread."""
+    loop = _LOOP
+    if loop is None or not _SSE_SUBS:
+        return
+
+    def _fan_out():
+        dead = []
+        for q in _SSE_SUBS:
+            try:
+                q.put_nowait((event, data))
+            except Exception:  # noqa: BLE001  (full/closed queue → drop the laggard)
+                dead.append(q)
+        for q in dead:
+            _SSE_SUBS.discard(q)
+
+    try:
+        loop.call_soon_threadsafe(_fan_out)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _push_perms() -> None:
+    _publish("perms", _permissions_snapshot())
+
+
+def _load_history() -> None:
+    global _HISTORY
+    try:
+        if _HIST_FILE.exists():
+            _HISTORY = json.loads(_HIST_FILE.read_text("utf-8"))[-_HIST_MAX:]
+    except Exception as e:  # noqa: BLE001
+        logger.info("chat history load skipped: %s", e)
+        _HISTORY = []
+
+
+def _hist_add(role: str, text: str) -> None:
+    if not text:
+        return
+    with _LOCK:
+        _HISTORY.append({"role": role, "text": text, "when": time.strftime("%H:%M")})
+        del _HISTORY[:-_HIST_MAX]
+        snapshot = list(_HISTORY)
+    try:
+        _HIST_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _HIST_FILE.write_text(json.dumps(snapshot, ensure_ascii=False), "utf-8")
+    except Exception as e:  # noqa: BLE001
+        logger.info("chat history save skipped: %s", e)
 
 
 def _mark_poll() -> None:
@@ -70,12 +145,16 @@ def _set_state(state: str, activity: str | None = None) -> None:
         _STATE["state"] = state
         if activity is not None:
             _STATE["activity"] = activity
+        snap = {"state": _STATE["state"], "activity": _STATE["activity"]}
+    _publish("state", snap)   # live: drives the orb + the "thinking out loud" line
 
 
 def _notify(text: str, kind: str = "info") -> None:
     with _LOCK:
         _NOTIFS.insert(0, {"kind": kind, "html": text, "when": time.strftime("%H:%M")})
         del _NOTIFS[40:]
+        snap = list(_NOTIFS)
+    _publish("notifs", snap)
 
 
 # ── permissions: a broker confirm handler that asks through the web UI ───────
@@ -97,10 +176,12 @@ def _web_confirm(summary: str, detail: str) -> bool:
         _PENDING[pid] = {"id": pid, "summary": summary,
                          "reason": detail.split("] ")[-1] if "]" in detail else detail,
                          "tier": tier, "_event": ev, "_box": box}
+    _push_perms()   # surface the request instantly (no poll wait)
     _set_state("listening", f"waiting for your OK: {summary[:60]}")
     ok = ev.wait(timeout=120)
     with _LOCK:
         _PENDING.pop(pid, None)
+    _push_perms()   # clear it from the panel
     if not ok:
         return False
     if box["remember"]:
@@ -320,11 +401,13 @@ async def _chat(request):
     if not msg:
         return web.json_response({"error": "empty"}, status=400)
     speak = bool(data.get("speak"))
+    _hist_add("user", msg)
     _set_state("thinking", "thinking…")
     loop = asyncio.get_running_loop()
     reply = await loop.run_in_executor(_POOL, _think, msg)
     if speak:
         _speak(reply)
+    _hist_add("zara", reply or "(no reply)")
     _set_state("idle", "resting — tap to talk")
     return web.json_response({"reply": reply or "(no reply)"})
 
@@ -372,9 +455,11 @@ async def _converse(request):
                                   "message": res.get("message") or "didn't catch that",
                                   "heard": ""})
     heard = res["text"].strip()
+    _hist_add("user", heard)
     _set_state("thinking", f"heard: {heard[:60]}")
     reply = await loop.run_in_executor(_POOL, _think, heard)
     _speak(reply)
+    _hist_add("zara", reply or "(no reply)")
     _set_state("idle", "resting — tap to talk")
     return web.json_response({"status": "ok", "heard": heard, "reply": reply})
 
@@ -391,6 +476,7 @@ async def _permission(request):
     p["_box"]["ok"] = decision in ("allow", "always")
     p["_box"]["remember"] = decision == "always"
     p["_event"].set()
+    _push_perms()
     return web.json_response({"ok": True})
 
 
@@ -426,6 +512,7 @@ async def _pause(request):
         logger.info("pause wiring skipped: %s", e)
     _set_state("paused" if paused else "idle",
                "paused — all actions frozen" if paused else "resting — tap to talk")
+    _push_perms()
     return web.json_response({"ok": True, "paused": paused})
 
 
@@ -516,6 +603,7 @@ async def _voice(request):
                 voice_out.set_voice(v)
             except Exception as e:  # noqa: BLE001
                 logger.info("set_voice failed: %s", e)
+        _publish("voice", _voice_status())
     status = _voice_status()
     try:
         import voice_out
@@ -523,6 +611,60 @@ async def _voice(request):
     except Exception:  # noqa: BLE001
         status["voices"] = []
     return web.json_response(status)
+
+
+async def _stream(request):
+    """Server-Sent Events: one long-lived connection that PUSHES every state /
+    notification / permission / voice change the instant it happens — no polling.
+    Sends a full snapshot on connect, then deltas, with a heartbeat so proxies
+    and the client's reconnect logic stay happy."""
+    from aiohttp import web
+    resp = web.StreamResponse(status=200, headers={
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",   # don't let any proxy buffer the stream
+    })
+    await resp.prepare(request)
+    q: asyncio.Queue = asyncio.Queue(maxsize=256)
+    _SSE_SUBS.add(q)
+
+    async def send(event, data):
+        await resp.write(f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n".encode())
+
+    try:
+        await send("snapshot", _snapshot_payload())
+        while True:
+            try:
+                event, data = await asyncio.wait_for(q.get(), timeout=15)
+            except asyncio.TimeoutError:
+                await resp.write(b": ping\n\n")     # heartbeat
+                continue
+            await send(event, data)
+    except (asyncio.CancelledError, ConnectionResetError):
+        pass
+    except Exception as e:  # noqa: BLE001
+        logger.debug("sse connection closed: %s", e)
+    finally:
+        _SSE_SUBS.discard(q)
+    return resp
+
+
+async def _history(request):
+    """GET → the persisted transcript; DELETE → clear it."""
+    from aiohttp import web
+    global _HISTORY
+    if request.method == "DELETE":
+        with _LOCK:
+            _HISTORY = []
+        try:
+            _HIST_FILE.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return web.json_response({"ok": True, "messages": []})
+    with _LOCK:
+        msgs = list(_HISTORY)
+    return web.json_response({"messages": msgs})
 
 
 async def _json(request) -> dict:
@@ -550,6 +692,9 @@ def _make_app():
     app.router.add_get("/", _index)
     app.router.add_get("/api/bootstrap", _bootstrap)
     app.router.add_get("/api/events", _events)
+    app.router.add_get("/api/stream", _stream)
+    app.router.add_get("/api/history", _history)
+    app.router.add_delete("/api/history", _history)
     app.router.add_post("/api/chat", _chat)
     app.router.add_post("/api/listen", _listen)
     app.router.add_post("/api/converse", _converse)
@@ -579,19 +724,30 @@ def start() -> None:
     # See the screen on its own from launch (start the watcher now, off-thread
     # so the one-time portal grant / token-restore happens at startup), and warm
     # the gateway so real skills populate without needing a first chat.
+    _load_history()
+
     def _warmup():
         try:
             _get_watcher()
         except Exception as e:  # noqa: BLE001
             logger.info("watcher warmup skipped: %s", e)
         try:
+            import stt           # preload the STT model so the first mic turn is fast
+            stt.warm()
+        except Exception as e:  # noqa: BLE001
+            logger.info("stt warm skipped: %s", e)
+        try:
             import agent
             agent.warm()
         except Exception as e:  # noqa: BLE001
             logger.info("gateway warm skipped: %s", e)
+        # gateway is up now → push the real skills/state to any open SSE client
+        # (the page that connected before warmup finished started on demo data).
+        _publish("snapshot", _snapshot_payload())
     threading.Thread(target=_warmup, daemon=True).start()
 
     def run():
+        global _LOOP
         try:
             from aiohttp import web
         except Exception as e:  # noqa: BLE001
@@ -599,6 +755,7 @@ def start() -> None:
             return
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        _LOOP = loop   # worker threads schedule SSE sends onto this loop
         runner = web.AppRunner(_make_app())
         loop.run_until_complete(runner.setup())
         site = web.TCPSite(runner, "0.0.0.0", PORT)
