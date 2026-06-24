@@ -109,14 +109,20 @@ for the exact apt + pip lists.
 pip install --user --break-system-packages faster-whisper kokoro soundfile
 ```
 
-**Live, endpointed capture.** `stt.py` streams the mic and **stops as soon as
-you stop talking** (energy-based voice-activity detection) rather than recording
-a fixed block — so a 2-second command transcribes in ~2s. It reads raw PCM from
-`arecord` straight into the recognizer (no temp WAV) and the model is **warmed at
-startup** so the first utterance isn't slow. With live capture, the `seconds`
-arg is the *start* timeout (how long to wait for you to begin); once you do, it
-records until you pause. Falls back to fixed-length WAV recording (pw-record) if
-raw streaming isn't available.
+**Live, endpointed capture (STT).** `stt.py` streams the mic and **stops as soon
+as you stop talking** (energy-based voice-activity detection) rather than
+recording a fixed block — so a 2-second command transcribes in ~2s. It reads raw
+PCM from `arecord` straight into the recognizer (no temp WAV) and the model is
+**warmed at startup** so the first utterance isn't slow. With live capture, the
+`seconds` arg is the *start* timeout (how long to wait for you to begin); once
+you do, it records until you pause. Falls back to fixed-length WAV recording
+(pw-record) if raw streaming isn't available.
+
+**Streamed speech (TTS).** `voice_out.py` splits her reply into sentence chunks
+and runs a producer/consumer pipeline — it synthesizes chunk *N+1* while chunk
+*N* is already playing — so she **starts talking after the first sentence**
+instead of waiting for the whole reply to synthesize. The kokoro model is warmed
+at startup too. Works across all backends (kokoro → edge-tts → phone).
 
 Env knobs: `STT_BACKEND=whisper|vosk|auto`, `WHISPER_MODEL=base`,
 `STT_SILENCE_END=0.7` (pause that ends a turn, s), `STT_MAX_SECONDS=15` (hard

@@ -737,6 +737,11 @@ def start() -> None:
         except Exception as e:  # noqa: BLE001
             logger.info("stt warm skipped: %s", e)
         try:
+            import voice_out     # preload the TTS (kokoro) model so the first reply is fast
+            voice_out.warm()
+        except Exception as e:  # noqa: BLE001
+            logger.info("tts warm skipped: %s", e)
+        try:
             import agent
             agent.warm()
         except Exception as e:  # noqa: BLE001

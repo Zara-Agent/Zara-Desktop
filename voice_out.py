@@ -8,11 +8,19 @@ the orb just shows the speech bubble.
     speak(text)            # blocking synth+play; call from a worker thread
     speak_async(text)      # fire-and-forget on a daemon thread
     is_available()         # True if edge-tts is importable
+    warm()                 # preload the (kokoro) model so the first reply is fast
+
+Streaming: speak() splits the reply into sentence chunks and runs a
+producer/consumer pipeline — it synthesizes chunk N+1 while chunk N is already
+playing — so she starts talking after just the first sentence instead of waiting
+for the whole reply to synthesize.
 """
 from __future__ import annotations
 
 import logging
 import os
+import queue
+import re
 import tempfile
 import threading
 import uuid
@@ -53,6 +61,17 @@ def _ensure_kokoro():
         from kokoro_onnx import Kokoro
         _kokoro = Kokoro(KOKORO_MODEL, KOKORO_VOICES)
     return _kokoro
+
+
+def warm() -> bool:
+    """Preload the active model (the ~325MB kokoro onnx is the big one-time cost)
+    so the FIRST reply isn't slow. Best-effort; call from a startup thread."""
+    try:
+        if _has_kokoro():
+            return _ensure_kokoro() is not None
+    except Exception as e:  # noqa: BLE001
+        logger.info("tts warm skipped: %s", e)
+    return False
 
 
 def list_voices() -> list[str]:
@@ -109,24 +128,16 @@ def is_available() -> bool:
     return True  # local edge-tts or the phone's voice system
 
 
-def _speak_via_phone(text: str) -> bool:
-    """Send text to the phone's voice system, play the audio it returns."""
+def _synth_phone(text: str, out: Path) -> bool:
+    """Synthesize via the phone's voice system -> audio file at `out`."""
     try:
         import requests
         r = requests.post(PHONE_TTS_URL, json={"text": text}, timeout=30)
         if r.status_code != 200 or not r.content:
             logger.info("voice_out: phone TTS %s", r.status_code)
             return False
-        out = Path(tempfile.gettempdir()) / f"zara-tts-{uuid.uuid4().hex}.ogg"
         out.write_bytes(r.content)
-        try:
-            _play(out)
-            return True
-        finally:
-            try:
-                os.remove(out)
-            except OSError:
-                pass
+        return out.exists() and out.stat().st_size > 200
     except Exception as e:  # noqa: BLE001
         logger.info("voice_out: phone TTS unreachable (%s)", e)
         return False
@@ -183,35 +194,86 @@ def _play(path: Path) -> None:
             return
 
 
+def _split_chunks(text: str, min_len: int = 60, max_len: int = 240) -> list[str]:
+    """Split a reply into speakable chunks: break on sentence boundaries, merge
+    fragments shorter than `min_len` (so prosody isn't choppy), and hard-wrap
+    anything longer than `max_len` at a word boundary."""
+    text = " ".join(text.split())
+    if not text:
+        return []
+    parts = re.split(r"(?<=[.!?।…])\s+", text)
+    chunks: list[str] = []
+    cur = ""
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        if not cur:
+            cur = p
+        elif len(cur) < min_len:
+            cur = cur + " " + p
+        else:
+            chunks.append(cur)
+            cur = p
+        while len(cur) > max_len:                      # hard-wrap an over-long run
+            cut = cur.rfind(" ", 0, max_len)
+            if cut <= 0:
+                cut = max_len
+            chunks.append(cur[:cut].strip())
+            cur = cur[cut:].strip()
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _speak_streaming(text: str, synth_one, suffix: str) -> bool:
+    """Pipeline TTS: a producer thread synthesizes chunk N+1 (each to its own
+    temp file) while this thread plays chunk N — so audio starts after just the
+    first sentence. Returns True once anything was spoken."""
+    chunks = _split_chunks(text)
+    if not chunks:
+        return False
+    q: queue.Queue = queue.Queue(maxsize=4)
+
+    def produce():
+        try:
+            for ch in chunks:
+                out = Path(tempfile.gettempdir()) / f"zara-tts-{uuid.uuid4().hex}{suffix}"
+                if synth_one(ch, out):
+                    q.put(out)
+                else:                                  # synth failed → stop early
+                    break
+        finally:
+            q.put(None)                                # sentinel: no more audio
+
+    threading.Thread(target=produce, daemon=True).start()
+    spoke = False
+    while True:
+        out = q.get()
+        if out is None:
+            break
+        try:
+            _play(out)
+            spoke = True
+        finally:
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+    return spoke
+
+
 def speak(text: str) -> bool:
     if not text:
         return False
     # Preferred order: Kokoro (local neural) → edge-tts (her cloud voice) →
-    # the phone's voice system. Never a robotic fallback.
-    if _has_kokoro():
-        out = Path(tempfile.gettempdir()) / f"zara-tts-{uuid.uuid4().hex}.wav"
-        try:
-            if _synth_kokoro(text, out):
-                _play(out)
-                return True
-        finally:
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-    if _has_edge():
-        out = Path(tempfile.gettempdir()) / f"zara-tts-{uuid.uuid4().hex}.mp3"
-        try:
-            if _synth(text, out):
-                _play(out)
-                return True
-        finally:
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-        # edge-tts failed (offline?) → try the phone
-    return _speak_via_phone(text)
+    # the phone's voice system. Never a robotic fallback. Each is streamed
+    # sentence-by-sentence so she starts talking right away.
+    if _has_kokoro() and _speak_streaming(text, _synth_kokoro, ".wav"):
+        return True
+    if _has_edge() and _speak_streaming(text, _synth, ".mp3"):
+        return True
+    return _speak_streaming(text, _synth_phone, ".ogg")   # phone fallback
 
 
 def speak_async(text: str) -> None:
