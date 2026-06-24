@@ -14,5 +14,14 @@
 #   gnome-remote-desktop  provides the ScreenCast portal impl (service must run)
 #
 # pip (after python3-pip is installed):
-edge-tts        # TTS voice out
-vosk            # wake-word / speech-to-text (voice in)
+#
+# Voice — speech in (STT). vosk is the installed fallback; faster-whisper is the
+# preferred engine (better accuracy / Hinglish) when present.
+vosk                # speech-to-text (voice in) — needs a model in ~/.zara-orb/vosk-model
+faster-whisper      # optional, preferred STT engine
+numpy               # STT VAD/endpointing + kokoro audio buffers
+#
+# Voice — speech out (TTS). Preference: kokoro (local neural) → edge-tts → phone.
+kokoro-onnx         # local neural TTS (model files in ~/.zara-orb/kokoro)
+soundfile           # write kokoro audio to wav
+edge-tts            # cloud TTS fallback (her en-IE voice)
