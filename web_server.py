@@ -707,15 +707,30 @@ async def _json(request) -> dict:
 def _make_app():
     from aiohttp import web
 
+    try:
+        import auth as _auth_mod
+    except Exception as e:  # noqa: BLE001
+        logger.info("webauthn auth unavailable (%s) — token-only auth", e)
+        _auth_mod = None
+
     @web.middleware
     async def _auth(request, handler):
-        # Mutating calls must carry the per-launch token. Reads (GET, incl. the
-        # SSE stream which can't send custom headers) are open — they only
-        # expose local state over loopback, and CORS stops a remote page reading
-        # them. This blocks a malicious site from POSTing actions to localhost.
+        # Registration/login endpoints are always open (you need them to log
+        # in in the first place).
+        if request.path.startswith("/api/auth/"):
+            return await handler(request)
+        session_ok = (_auth_mod is not None
+                      and _auth_mod.is_valid_session(request.cookies.get(_auth_mod.SESSION_COOKIE)))
+        # Mutating calls must carry the per-launch token OR a valid session.
         if request.method in ("POST", "DELETE") and request.path.startswith("/api/"):
-            if request.headers.get("X-Zara-Token") != _TOKEN:
+            if request.headers.get("X-Zara-Token") != _TOKEN and not session_ok:
                 return web.json_response({"error": "forbidden"}, status=403)
+        # Reads (GET, incl. SSE) stay open UNLESS a passkey has been
+        # registered — at that point the app is assumed to be reachable
+        # beyond loopback, so reads need a session too.
+        elif (request.path.startswith("/api/") and _auth_mod is not None
+              and _auth_mod.has_credential() and not session_ok):
+            return web.json_response({"error": "forbidden"}, status=403)
         return await handler(request)
 
     @web.middleware
@@ -749,6 +764,11 @@ def _make_app():
     app.router.add_get("/api/code/node", _code_node)
     app.router.add_get("/api/voice", _voice)
     app.router.add_post("/api/voice", _voice)
+    if _auth_mod is not None:
+        app.router.add_post("/api/auth/register/begin", _auth_mod.register_begin)
+        app.router.add_post("/api/auth/register/complete", _auth_mod.register_complete)
+        app.router.add_post("/api/auth/login/begin", _auth_mod.login_begin)
+        app.router.add_post("/api/auth/login/complete", _auth_mod.login_complete)
     app.router.add_static("/web/", path=str(_WEB_DIR), show_index=False)
     return app
 

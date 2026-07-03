@@ -116,6 +116,28 @@ def test_push_agent_status_publishes_sse_event(monkeypatch):
     assert calls == [("agent_status", {"agent": "coder", "status": "thinking"})]
 
 
+# ── session gate: once a passkey exists, reads require a session too ────────
+async def _session_gate_checks():
+    from aiohttp.test_utils import TestServer, TestClient
+    import web_server as ws
+    import auth
+    auth._save_credential({"credential_id": "01", "public_key": "02", "sign_count": 0})
+    try:
+        async with TestClient(TestServer(ws._make_app())) as cl:
+            r = await cl.get("/api/history")  # a GET, normally open
+            assert r.status == 403, "reads must require a session once a passkey is registered"
+            token = auth._new_session()
+            r = await cl.get("/api/history", cookies={"zara_session": token})
+            assert r.status == 200, "a valid session cookie must be accepted"
+    finally:
+        auth._CRED_FILE.unlink(missing_ok=True)
+        auth._sessions.clear()
+
+
+def test_session_gate_when_passkey_registered():
+    asyncio.run(_session_gate_checks())
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
