@@ -25,3 +25,8 @@ numpy               # STT VAD/endpointing + kokoro audio buffers
 kokoro-onnx         # local neural TTS (model files in ~/.zara-orb/kokoro)
 soundfile           # write kokoro audio to wav
 edge-tts            # cloud TTS fallback (her en-IE voice)
+#
+# Passkey login (WebAuthn) for the web UI once it's reachable beyond
+# loopback (e.g. bound to a Tailscale IP). Optional: web_server.py degrades
+# to token-only auth if this isn't installed.
+webauthn>=3.0.0,<4
