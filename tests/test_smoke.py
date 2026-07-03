@@ -107,6 +107,15 @@ def test_token_auth():
     asyncio.run(_auth_checks())
 
 
+# ── agent status → SSE event ───────────────────────────────────────────────
+def test_push_agent_status_publishes_sse_event(monkeypatch):
+    import web_server as ws
+    calls = []
+    monkeypatch.setattr(ws, "_publish", lambda event, data: calls.append((event, data)))
+    ws._push_agent_status("coder", "thinking")
+    assert calls == [("agent_status", {"agent": "coder", "status": "thinking"})]
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

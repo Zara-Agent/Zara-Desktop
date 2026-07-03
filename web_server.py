@@ -121,6 +121,10 @@ def _push_perms() -> None:
     _publish("perms", _permissions_snapshot())
 
 
+def _push_agent_status(agent_name: str, status: str) -> None:
+    _publish("agent_status", {"agent": agent_name, "status": status})
+
+
 def _load_history() -> None:
     global _HISTORY
     try:
@@ -757,6 +761,11 @@ def start() -> None:
         agent.set_delivery_callback(lambda text: _notify(text, "agent"))
     except Exception as e:  # noqa: BLE001
         logger.info("agent delivery wiring skipped: %s", e)
+    try:
+        from agents.subagent_base import add_status_listener
+        add_status_listener(_push_agent_status)
+    except Exception as e:  # noqa: BLE001
+        logger.info("agent status wiring skipped: %s", e)
     _install_broker_handler()
 
     # See the screen on its own from launch (start the watcher now, off-thread
