@@ -121,21 +121,27 @@ async def _session_gate_checks():
     from aiohttp.test_utils import TestServer, TestClient
     import web_server as ws
     import auth
+    async with TestClient(TestServer(ws._make_app())) as cl:
+        r = await cl.get("/api/history")  # a GET, normally open
+        assert r.status == 403, "reads must require a session once a passkey is registered"
+        token = auth._new_session()
+        r = await cl.get("/api/history", cookies={"zara_session": token})
+        assert r.status == 200, "a valid session cookie must be accepted"
+
+
+def test_session_gate_when_passkey_registered(tmp_path, monkeypatch):
+    # Must NOT write to auth.py's real default _CRED_FILE path
+    # (~/.zara-orb/webauthn_credential.json) — on a machine where a real
+    # passkey is already registered, this test would silently overwrite and
+    # then delete it. Redirect to an isolated tmp_path, same pattern already
+    # used by tests/test_auth.py's `_clean_auth_state` fixture.
+    import auth
+    monkeypatch.setattr(auth, "_CRED_FILE", tmp_path / "webauthn_credential.json")
     auth._save_credential({"credential_id": "01", "public_key": "02", "sign_count": 0})
     try:
-        async with TestClient(TestServer(ws._make_app())) as cl:
-            r = await cl.get("/api/history")  # a GET, normally open
-            assert r.status == 403, "reads must require a session once a passkey is registered"
-            token = auth._new_session()
-            r = await cl.get("/api/history", cookies={"zara_session": token})
-            assert r.status == 200, "a valid session cookie must be accepted"
+        asyncio.run(_session_gate_checks())
     finally:
-        auth._CRED_FILE.unlink(missing_ok=True)
         auth._sessions.clear()
-
-
-def test_session_gate_when_passkey_registered():
-    asyncio.run(_session_gate_checks())
 
 
 if __name__ == "__main__":
