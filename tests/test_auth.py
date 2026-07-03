@@ -17,6 +17,8 @@ def _client(loop=None):
     app = web.Application()
     app.router.add_post("/api/auth/register/begin", auth.register_begin)
     app.router.add_post("/api/auth/register/complete", auth.register_complete)
+    app.router.add_post("/api/auth/login/begin", auth.login_begin)
+    app.router.add_post("/api/auth/login/complete", auth.login_complete)
     return TestClient(TestServer(app), loop=loop)
 
 
@@ -84,4 +86,64 @@ def test_register_complete_rejects_bad_verification():
                 r = await cl.post("/api/auth/register/complete", data="{}")
             assert r.status == 400
             assert auth._load_credential() is None
+    asyncio.run(_run())
+
+
+def _register_a_credential():
+    import auth
+    auth._save_credential({"credential_id": "010203", "public_key": "aabb", "sign_count": 5})
+
+
+def test_login_begin_404_when_no_credential():
+    async def _run():
+        async with _client() as cl:
+            r = await cl.post("/api/auth/login/begin")
+            assert r.status == 404
+    asyncio.run(_run())
+
+
+def test_login_begin_returns_options_for_stored_credential():
+    _register_a_credential()
+
+    async def _run():
+        import auth
+        async with _client() as cl:
+            r = await cl.post("/api/auth/login/begin")
+            assert r.status == 200
+            body = await r.json()
+            assert "challenge" in body
+            assert body["allowCredentials"][0]["id"] == "AQID"  # base64url(0x01 0x02 0x03)
+            assert auth._pending_challenge is not None
+    asyncio.run(_run())
+
+
+def test_login_complete_updates_sign_count_and_sets_session():
+    _register_a_credential()
+    fake = SimpleNamespace(new_sign_count=6)
+
+    async def _run():
+        import unittest.mock as mock
+        import auth
+        async with _client() as cl:
+            await cl.post("/api/auth/login/begin")
+            with mock.patch("auth.verify_authentication_response", return_value=fake):
+                r = await cl.post("/api/auth/login/complete", data="{}")
+            assert r.status == 200
+            assert "zara_session" in r.cookies
+            assert auth._load_credential()["sign_count"] == 6
+    asyncio.run(_run())
+
+
+def test_login_complete_rejects_bad_verification():
+    _register_a_credential()
+
+    async def _run():
+        import unittest.mock as mock
+        import auth
+        async with _client() as cl:
+            await cl.post("/api/auth/login/begin")
+            with mock.patch("auth.verify_authentication_response", side_effect=ValueError("bad sig")):
+                r = await cl.post("/api/auth/login/complete", data="{}")
+            assert r.status == 401
+            assert auth._load_credential()["sign_count"] == 5  # unchanged
     asyncio.run(_run())

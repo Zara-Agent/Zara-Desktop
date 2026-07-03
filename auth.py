@@ -133,3 +133,45 @@ async def register_complete(request):
     resp.set_cookie(SESSION_COOKIE, _new_session(), max_age=_SESSION_TTL,
                      httponly=True, samesite="Strict")
     return resp
+
+
+async def login_begin(request):
+    from aiohttp import web
+    global _pending_challenge
+    cred = _load_credential()
+    if cred is None:
+        return web.json_response({"error": "no credential registered"}, status=404)
+    options = generate_authentication_options(
+        rp_id=RP_ID,
+        allow_credentials=[PublicKeyCredentialDescriptor(id=bytes.fromhex(cred["credential_id"]))],
+        user_verification=UserVerificationRequirement.PREFERRED)
+    _pending_challenge = options.challenge
+    return web.Response(text=options_to_json(options), content_type="application/json")
+
+
+async def login_complete(request):
+    from aiohttp import web
+    global _pending_challenge
+    cred = _load_credential()
+    # Claim-and-clear before the `await` below, same reasoning as
+    # register_complete: prevents two concurrent requests from both racing
+    # the same challenge through verification.
+    challenge, _pending_challenge = _pending_challenge, None
+    if cred is None or challenge is None:
+        return web.json_response({"error": "no pending login"}, status=400)
+    body = await request.text()
+    try:
+        verification = verify_authentication_response(
+            credential=body, expected_challenge=challenge,
+            expected_rp_id=RP_ID, expected_origin=ORIGIN,
+            credential_public_key=bytes.fromhex(cred["public_key"]),
+            credential_current_sign_count=cred["sign_count"])
+    except Exception as e:  # noqa: BLE001
+        logger.warning("login verify failed: %s", e)
+        return web.json_response({"error": "verification failed"}, status=401)
+    cred["sign_count"] = verification.new_sign_count
+    _save_credential(cred)
+    resp = web.json_response({"ok": True})
+    resp.set_cookie(SESSION_COOKIE, _new_session(), max_age=_SESSION_TTL,
+                     httponly=True, samesite="Strict")
+    return resp
