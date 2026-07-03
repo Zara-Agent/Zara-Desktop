@@ -28,6 +28,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+_PLAYBACK_LOCK = threading.Lock()  # serialize all _play() calls
+
 
 # Zara's REAL voice = edge-tts en-IE-EmilyNeural. Use it locally if edge-tts is
 # installed here; otherwise route the text to the PHONE's voice system (which
@@ -253,7 +255,8 @@ def _speak_streaming(text: str, synth_one, suffix: str) -> bool:
         if out is None:
             break
         try:
-            _play(out)
+            with _PLAYBACK_LOCK:
+                _play(out)
             spoke = True
         finally:
             try:

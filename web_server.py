@@ -532,6 +532,7 @@ async def _pause(request):
 
 
 _MEM_CACHE = {"graph": None}
+_MEM_BUILD_LOCK = threading.Lock()
 
 
 async def _memory_graph(request):
@@ -543,19 +544,21 @@ async def _memory_graph(request):
         _MEM_CACHE["graph"] = None
 
     def build():
-        if _MEM_CACHE["graph"] is None:
-            try:
-                import memory_graph
-                _MEM_CACHE["graph"] = memory_graph.build_graph()
-            except Exception as e:  # noqa: BLE001
-                logger.warning("memory graph failed: %s", e)
-                return {"nodes": [], "edges": [], "groups": [], "error": str(e)}
+        with _MEM_BUILD_LOCK:
+            if _MEM_CACHE["graph"] is None:
+                try:
+                    import memory_graph
+                    _MEM_CACHE["graph"] = memory_graph.build_graph()
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("memory graph failed: %s", e)
+                    return {"nodes": [], "edges": [], "groups": [], "error": str(e)}
         return _MEM_CACHE["graph"]
 
     return web.json_response(await loop.run_in_executor(_POOL, build))
 
 
 _CODE_CACHE = {"graph": None}
+_CODE_BUILD_LOCK = threading.Lock()
 
 
 async def _code_graph(request):
@@ -566,13 +569,14 @@ async def _code_graph(request):
         _CODE_CACHE["graph"] = None
 
     def build():
-        if _CODE_CACHE["graph"] is None:
-            try:
-                import code_graph
-                _CODE_CACHE["graph"] = code_graph.build_graph()
-            except Exception as e:  # noqa: BLE001
-                logger.warning("code graph failed: %s", e)
-                return {"nodes": [], "edges": [], "groups": [], "error": str(e)}
+        with _CODE_BUILD_LOCK:
+            if _CODE_CACHE["graph"] is None:
+                try:
+                    import code_graph
+                    _CODE_CACHE["graph"] = code_graph.build_graph()
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("code graph failed: %s", e)
+                    return {"nodes": [], "edges": [], "groups": [], "error": str(e)}
         return _CODE_CACHE["graph"]
 
     return web.json_response(await loop.run_in_executor(_POOL, build))
@@ -780,6 +784,19 @@ def start() -> None:
             agent.warm()
         except Exception as e:  # noqa: BLE001
             logger.info("gateway warm skipped: %s", e)
+        try:
+            # Pre-load the LOCAL chat model into (V)RAM with a 1-token throwaway
+            # gen so the FIRST real message isn't the one paying the load cost.
+            # Skipped silently for cloud models (the warm is cheap/harmless there).
+            import requests as _rq
+            from core.config import OLLAMA_URL, MODEL, OLLAMA_KEEP_ALIVE
+            _rq.post(OLLAMA_URL, timeout=90, json={
+                "model": MODEL, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE,
+                "messages": [{"role": "user", "content": "hi"}],
+                "options": {"num_predict": 1}})
+            logger.info("model warm: %s preloaded", MODEL)
+        except Exception as e:  # noqa: BLE001
+            logger.info("model warm skipped: %s", e)
         # gateway is up now → push the real skills/state to any open SSE client
         # (the page that connected before warmup finished started on demo data).
         _publish("snapshot", _snapshot_payload())

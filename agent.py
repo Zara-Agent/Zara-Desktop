@@ -215,12 +215,19 @@ def _build_skills():
     except Exception as e:  # noqa: BLE001
         logger.info("window tools unavailable (%s) — orb runs without them", e)
 
+    # Un-gated input-injection + arbitrary-exec tools: tagged "actuator" so they
+    # are NOT exposed to a weak local model as native auto-callable tools (it
+    # would fire keystrokes/clicks on a whim). Safe reads (read_file/list_dir)
+    # stay native. See config.OLLAMA_NATIVE_TOOLS_DENY.
+    _ACTUATOR = {"run_shell", "move_cursor", "click", "double_click",
+                 "type_text", "press_key"}
     skills = []
     for name, desc, props, required, fn in specs:
+        tags = ["desktop"] + (["actuator"] if name in _ACTUATOR else [])
         skills.append(Skill(
             name=name, description=desc,
             parameters={"type": "object", "properties": props, "required": required},
-            fn=fn, category="desktop", always_on=True, tags=["desktop"]))
+            fn=fn, category="desktop", always_on=True, tags=tags))
     return skills
 
 
@@ -230,7 +237,8 @@ class _Actor:
 
     def __init__(self) -> None:
         self._loop = None
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()       # serializes gateway build
+        self._turn_lock = threading.Lock()  # serializes agent turns (per chat_id)
         self._gw = None
 
     def _ensure_loop(self):
@@ -256,8 +264,14 @@ class _Actor:
         def _persona(chat_id):
             return build_system_prompt(chat_id) + _DESKTOP_NOTE
 
+        # Her system prompt (Hermes tool catalog + skill index + persona) is ~23k
+        # tokens, so num_ctx must be large or the prompt gets truncated (models
+        # that truncate silently then route badly; prism-coder 400s outright).
+        # prism-coder:2b stays 100% GPU at 32k, so default 32768. A 7B would spill
+        # to CPU at this ctx — lower ORB_NUM_CTX (e.g. 8192) if you switch back.
         cfg = GatewayConfig(
-            model=MODEL, temperature=0.3, num_ctx=8192, max_tool_rounds=8,
+            model=MODEL, temperature=0.3,
+            num_ctx=int(os.environ.get("ORB_NUM_CTX", "32768")), max_tool_rounds=8,
             owner="Owner", persona=_persona,
             data_dir=Path(os.environ.get("AGENT_DATA_DIR", ".")),
             ollama_url=OLLAMA_URL)
@@ -337,9 +351,10 @@ class _Actor:
                 if self._gw is None:
                     self._gw = asyncio.run_coroutine_threadsafe(
                         self._build(), loop).result(timeout=90)
-            fut = asyncio.run_coroutine_threadsafe(
-                self._turn(chat_id, message, on_progress), loop)
-            result = fut.result(timeout=180)
+            with self._turn_lock:
+                fut = asyncio.run_coroutine_threadsafe(
+                    self._turn(chat_id, message, on_progress), loop)
+                result = fut.result(timeout=180)
             return (getattr(result, "assistant_text", None) or "").strip() or None
         except Exception as e:  # noqa: BLE001
             logger.warning("orb actor failed: %s", e)
@@ -425,18 +440,41 @@ def act(user_text: str, screen_desc: Optional[str] = None,
     on_progress(text): optional callback fired with live tool-progress strings
     ('reading config.py...', 'read 4.2kb', ...) as she works. Called from a
     worker thread — the UI must marshal to its own thread (GLib.idle_add)."""
-    parts = []
+    # Build the turn so her ACTUAL message is prominent and any screen/clipboard
+    # context is clearly framed as *ambient awareness* she should use silently —
+    # never read back. (Without this framing, small models just echo the screen
+    # dump instead of replying. The "do NOT repeat" guard + putting Owner's words
+    # first is what keeps awareness on while killing the parroting.)
+    msg = user_text.strip()
+    ctx = []
     if screen_desc:
-        parts.append(f"[what's on Owner's screen]\n{screen_desc}")
+        ctx.append(f"  • On his screen now: {screen_desc.strip()}")
     if clipboard:
-        parts.append(f"[clipboard / selection]\n{clipboard.strip()[:2000]}")
-    parts.append(f"Owner: {user_text.strip()}" if user_text.strip()
-                 else "Owner tapped you without typing — see if there's anything "
-                      "on screen he obviously wants done; if not, just greet him.")
-    reply = _ACTOR.act("\n\n".join(parts), on_progress=on_progress)
+        ctx.append(f"  • On his clipboard: {clipboard.strip()[:2000]}")
+    ctx_block = ""
+    if ctx:
+        ctx_block = (
+            "\n\n(Ambient context — for your awareness only. Use it ONLY if it's "
+            "relevant to what he said; do NOT describe or repeat it back unless he "
+            "asks about his screen:\n" + "\n".join(ctx) + ")")
+    if msg:
+        body = f'Owner says: "{msg}"{ctx_block}\n\nReply to Owner directly and naturally.'
+    else:
+        body = ("Owner tapped you without typing." + ctx_block +
+                "\n\nGreet him warmly — or if something above obviously needs doing, "
+                "offer to do it. Don't just describe his screen.")
+    reply = _ACTOR.act(body, on_progress=on_progress)
     if not reply:
         return "my local brain isn't reachable right now — is Ollama running?"
-    return _TONE_RE.sub("", reply).strip()
+    reply = _TONE_RE.sub("", reply).strip()
+    # small models sometimes wrap their whole reply in quotes (as if quoting a
+    # line of dialogue) — unwrap a single enclosing pair so it reads as her own
+    # voice, not a quotation.
+    if len(reply) >= 2 and reply[0] in '"“' and reply[-1] in '"”':
+        inner = reply[1:-1].strip()
+        if not any(q in inner for q in '"“”'):
+            reply = inner
+    return reply
 
 
 if __name__ == "__main__":

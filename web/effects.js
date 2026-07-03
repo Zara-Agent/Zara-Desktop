@@ -20,13 +20,15 @@
     const dpr = devicePixelRatio || 1;
     const size = () => { cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
     size(); addEventListener('resize', size);
-    let sparks = [];
+    let sparks = [], running = false;
     const R = 22, LEN = 12, N = 10, DUR = 420;
+    function kick() { if (!running) { running = true; requestAnimationFrame(draw); } }
     addEventListener('click', e => {
       const now = performance.now(), col = accent();
       for (let i = 0; i < N; i++) sparks.push({ x: e.clientX, y: e.clientY, a: (2 * Math.PI * i) / N, t0: now, col });
+      kick();   // only spin up the render loop when there's actually a spark to draw
     });
-    (function draw(now) {
+    function draw(now) {
       ctx.clearRect(0, 0, innerWidth, innerHeight);
       sparks = sparks.filter(s => {
         const p = (now - s.t0) / DUR; if (p >= 1) return false;
@@ -37,8 +39,10 @@
         ctx.lineTo(s.x + (dist + ll) * Math.cos(s.a), s.y + (dist + ll) * Math.sin(s.a));
         ctx.stroke(); return true;
       });
-      ctx.globalAlpha = 1; requestAnimationFrame(draw);
-    })(performance.now());
+      ctx.globalAlpha = 1;
+      if (sparks.length) requestAnimationFrame(draw);
+      else running = false;   // idle: stop redrawing until the next click
+    }
   }
 
   /* ── Antigravity (background particle field that swirls around cursor) ──── */
@@ -233,7 +237,10 @@ void main(){
 
   /* ── boot ─────────────────────────────────────────────────────────────── */
   function boot() {
-    [['clickSpark', initClickSpark], ['antigravity', initAntigravity],
+    // Antigravity (a full-screen 240-particle field redrawn every frame) was the
+    // biggest always-on cost and made the rest of the app laggy — disabled. Add
+    // ['antigravity', initAntigravity] back to this list to re-enable it.
+    [['clickSpark', initClickSpark],
      ['gooeyNav', initGooeyNav], ['profileCard', initProfileCard]].forEach(([n, fn]) => {
       try { fn(); } catch (e) { console.warn('fx ' + n, e); } });
   }
