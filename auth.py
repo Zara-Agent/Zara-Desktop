@@ -109,18 +109,21 @@ async def register_begin(request):
 async def register_complete(request):
     from aiohttp import web
     global _pending_challenge
-    if _pending_challenge is None:
+    # Claim-and-clear the challenge BEFORE the `await` below, not in a
+    # `finally` after it — otherwise two concurrent requests can both read a
+    # non-None challenge before either clears it (TOCTOU), race the same
+    # challenge through verification, and both succeed.
+    challenge, _pending_challenge = _pending_challenge, None
+    if challenge is None:
         return web.json_response({"error": "no pending registration"}, status=400)
     body = await request.text()
     try:
         verification = verify_registration_response(
-            credential=body, expected_challenge=_pending_challenge,
+            credential=body, expected_challenge=challenge,
             expected_rp_id=RP_ID, expected_origin=ORIGIN)
     except Exception as e:  # noqa: BLE001
         logger.warning("registration verify failed: %s", e)
         return web.json_response({"error": "verification failed"}, status=400)
-    finally:
-        _pending_challenge = None
     _save_credential({
         "credential_id": verification.credential_id.hex(),
         "public_key": verification.credential_public_key.hex(),
