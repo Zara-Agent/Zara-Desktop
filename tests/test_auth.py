@@ -147,3 +147,24 @@ def test_login_complete_rejects_bad_verification():
             assert r.status == 401
             assert auth._load_credential()["sign_count"] == 5  # unchanged
     asyncio.run(_run())
+
+
+def test_login_complete_400_when_no_pending_challenge():
+    _register_a_credential()  # credential exists, but login/begin was never called
+
+    async def _run():
+        async with _client() as cl:
+            r = await cl.post("/api/auth/login/complete", data="{}")
+            assert r.status == 400
+    asyncio.run(_run())
+
+
+def test_has_credential_fails_closed_on_corrupted_file():
+    import auth
+    auth._CRED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    auth._CRED_FILE.write_text("not valid json{{{", "utf-8")
+
+    # File exists but can't be parsed: the gate must stay locked (True), not
+    # silently reopen (False) just because the content is unreadable.
+    assert auth.has_credential() is True
+    assert auth._load_credential() is None

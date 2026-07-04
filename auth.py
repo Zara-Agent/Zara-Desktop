@@ -46,6 +46,7 @@ logger = logging.getLogger("zara-orb.auth")
 RP_ID = os.environ.get("ZARA_RP_ID", "localhost")
 RP_NAME = "Zara"
 ORIGIN = os.environ.get("ZARA_ORIGIN", "http://localhost:8079")
+_SECURE_COOKIE = ORIGIN.startswith("https://")
 
 _DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR", str(Path.home() / ".zara-orb" / "agent_data")))
 _CRED_FILE = _DATA_DIR.parent / "webauthn_credential.json"
@@ -58,9 +59,16 @@ _pending_challenge: Optional[bytes] = None  # single in-flight challenge (single
 
 
 def _load_credential() -> Optional[dict]:
+    if not _CRED_FILE.exists():
+        return None
     try:
         return json.loads(_CRED_FILE.read_text("utf-8"))
     except Exception:
+        logger.warning(
+            "credential file %s exists but could not be parsed; treating as "
+            "unreadable (not absent) so the auth gate stays locked rather "
+            "than silently reopening — delete the file to re-enroll",
+            _CRED_FILE, exc_info=True)
         return None
 
 
@@ -70,7 +78,11 @@ def _save_credential(cred: dict) -> None:
 
 
 def has_credential() -> bool:
-    return _load_credential() is not None
+    # Checks file presence, not parseability: a corrupted (not missing)
+    # credential file must keep the gate locked (fail closed) rather than
+    # having _load_credential's None collapse "no credential" and "broken
+    # credential" into the same, gate-opening outcome.
+    return _CRED_FILE.exists()
 
 
 def _new_session() -> str:
@@ -131,7 +143,7 @@ async def register_complete(request):
     })
     resp = web.json_response({"ok": True})
     resp.set_cookie(SESSION_COOKIE, _new_session(), max_age=_SESSION_TTL,
-                     httponly=True, samesite="Strict")
+                     httponly=True, samesite="Strict", secure=_SECURE_COOKIE)
     return resp
 
 
@@ -173,5 +185,5 @@ async def login_complete(request):
     _save_credential(cred)
     resp = web.json_response({"ok": True})
     resp.set_cookie(SESSION_COOKIE, _new_session(), max_age=_SESSION_TTL,
-                     httponly=True, samesite="Strict")
+                     httponly=True, samesite="Strict", secure=_SECURE_COOKIE)
     return resp
