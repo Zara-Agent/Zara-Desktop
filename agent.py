@@ -132,6 +132,20 @@ def _build_skills():
          "amount = percent (step for up/down, target for set). Capped at 100%.",
          {"action": {"type": "string"}, "amount": {"type": "integer"}}, [],
          _wrap(dt.set_volume, "action", "amount")),
+        ("clipboard", "Read or write the system clipboard. action 'get' returns "
+         "the current clipboard text; action 'set' copies `text` onto it.",
+         {"action": {"type": "string"}, "text": {"type": "string"}}, [],
+         _wrap(dt.clipboard, "action", "text")),
+        ("close_tab", "Close the current browser tab(s). `count` = how many "
+         "(sends Ctrl+W to the focused browser). Use for 'close this/N tab(s)'.",
+         {"count": {"type": "integer"}}, [], _wrap(dt.close_tab, "count")),
+        ("screenshot", "Take a screenshot and SAVE it to a file (default "
+         "~/Pictures). Pass `path` for a specific file/folder. Returns the path.",
+         {"path": {"type": "string"}}, [], _wrap(dt.screenshot, "path")),
+        ("set_brightness", "Change screen brightness. action: up/down/set; "
+         "amount = percent (step for up/down, target for set). 5–100%.",
+         {"action": {"type": "string"}, "amount": {"type": "integer"}}, [],
+         _wrap(dt.set_brightness, "action", "amount")),
     ]
 
     # Real cursor/keyboard automation (Wayland, via ydotool). Lets her actually

@@ -327,6 +327,146 @@ def open_tabs(count: int = 1, search_last: Optional[str] = None,
         return {"status": "error", "message": str(e)}
 
 
+def clipboard(action: str = "get", text: Optional[str] = None) -> dict:
+    """Read or write the system clipboard (Wayland: wl-paste / wl-copy).
+
+    action 'get' → returns the current clipboard text.
+    action 'set' → copies `text` onto the clipboard.
+    """
+    action = (action or "get").lower().strip()
+    try:
+        if action in ("get", "read", "paste"):
+            if not shutil.which("wl-paste"):
+                return {"status": "error", "message": "wl-paste not installed"}
+            r = subprocess.run(["wl-paste", "-n"], capture_output=True,
+                               text=True, timeout=8)
+            return {"status": "ok", "text": r.stdout}
+        if action in ("set", "copy", "write"):
+            if text is None:
+                return {"status": "error", "message": "no text given to copy"}
+            if not shutil.which("wl-copy"):
+                return {"status": "error", "message": "wl-copy not installed"}
+            subprocess.run(["wl-copy", str(text)], timeout=8, check=True)
+            return {"status": "ok", "copied_chars": len(str(text))}
+        return {"status": "error", "message": f"unknown action {action!r}"}
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": str(e)}
+
+
+def close_tab(count: int = 1) -> dict:
+    """Close the current browser tab(s) by focusing the browser and sending
+    Ctrl+W `count` times (Wayland, via ydotool). Use for 'close this/N tab(s)'.
+    """
+    import time
+    try:
+        import window_tools as _w
+        import input_tools as _it
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": f"window/input tools unavailable: {e}"}
+    ok, why = _it._ready()
+    if not ok:
+        return {"status": "error", "message": why}
+    focused = None
+    for name in ("brave", "chrome", "chromium", "firefox"):
+        if _w.focus_window(query=name).get("status") == "ok":
+            focused = name
+            break
+    if not focused:
+        return {"status": "error", "message": "no browser window to close a tab in"}
+    time.sleep(0.3)
+    try:
+        n = max(1, min(int(count or 1), 30))
+    except Exception:  # noqa: BLE001
+        n = 1
+    for _ in range(n):  # Ctrl(29)+W(17): down,down,up,up
+        _it._run(["key", "29:1", "17:1", "17:0", "29:0"])
+        time.sleep(0.15)
+    return {"status": "ok", "tabs_closed": n, "browser": focused}
+
+
+def screenshot(path: Optional[str] = None) -> dict:
+    """Take a screenshot and SAVE it to a file (default ~/Pictures). Uses the
+    orb's ScreenCast capture. Returns the saved path."""
+    try:
+        import screen
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": f"screen capture unavailable: {e}"}
+    src = screen.capture()
+    if not src:
+        return {"status": "error",
+                "message": "capture failed (screen-share permission not granted?)"}
+    import time
+    if path:
+        dst = Path(os.path.expanduser(path))
+        if dst.is_dir():
+            dst = dst / f"zara-shot-{int(time.time())}.png"
+    else:
+        pics = _HOME / "Pictures"
+        pics.mkdir(parents=True, exist_ok=True)
+        dst = pics / f"zara-shot-{int(time.time())}.png"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        return {"status": "ok", "saved": str(dst)}
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": str(e)}
+
+
+def _backlight_dev() -> Optional[Path]:
+    root = Path("/sys/class/backlight")
+    if not root.is_dir():
+        return None
+    devs = sorted(root.iterdir())
+    return devs[0] if devs else None
+
+
+def set_brightness(action: str = "up", amount: int = 15) -> dict:
+    """Change screen brightness (laptop backlight) WITHOUT root, via systemd-
+    logind's SetBrightness (allowed for the active session).
+
+    action: 'up' | 'down' | 'set'. amount: percent (step for up/down, target
+    for set). Kept within 5–100%.
+    """
+    dev = _backlight_dev()
+    if dev is None:
+        return {"status": "error", "message": "no backlight device found"}
+    if not shutil.which("gdbus"):
+        return {"status": "error", "message": "gdbus not available"}
+    try:
+        cur = int((dev / "brightness").read_text().strip())
+        mx = int((dev / "max_brightness").read_text().strip())
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": f"can't read backlight: {e}"}
+    cur_pct = round(cur * 100 / mx)
+    action = (action or "up").lower().strip()
+    try:
+        amt = int(amount if amount is not None else 15)
+    except Exception:  # noqa: BLE001
+        amt = 15
+    if action in ("up", "increase", "raise"):
+        target = cur_pct + amt
+    elif action in ("down", "decrease", "lower", "dim"):
+        target = cur_pct - amt
+    elif action == "set":
+        target = amt
+    else:
+        return {"status": "error", "message": f"unknown action {action!r}"}
+    target = max(5, min(target, 100))  # never fully dark
+    raw = max(1, round(target * mx / 100))
+    try:
+        r = subprocess.run(
+            ["gdbus", "call", "--system", "--dest", "org.freedesktop.login1",
+             "--object-path", "/org/freedesktop/login1/session/auto",
+             "--method", "org.freedesktop.login1.Session.SetBrightness",
+             "backlight", dev.name, str(raw)],
+            capture_output=True, text=True, timeout=8)
+        if r.returncode != 0:
+            return {"status": "error", "message": r.stderr.strip() or "gdbus failed"}
+        return {"status": "ok", "action": action, "brightness_percent": target}
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": str(e)}
+
+
 _SINK = "@DEFAULT_AUDIO_SINK@"
 
 
@@ -391,4 +531,6 @@ TOOLS = {
     "write_file": write_file, "move_file": move_file, "trash_file": trash_file,
     "open_url": open_url, "launch_app": launch_app, "play_youtube": play_youtube,
     "open_tabs": open_tabs, "set_volume": set_volume,
+    "clipboard": clipboard, "close_tab": close_tab, "screenshot": screenshot,
+    "set_brightness": set_brightness,
 }
