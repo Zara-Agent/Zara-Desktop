@@ -272,9 +272,65 @@ def play_youtube(query: str, index: int = 1, autostart: bool = True) -> dict:
         return {"status": "error", "message": str(e)}
 
 
+def open_tabs(count: int = 1, search_last: Optional[str] = None,
+              image: bool = True, urls=None) -> dict:
+    """Open several browser tabs in ONE action (no per-tab round-trips).
+
+    Use this for ANY "open N tabs" request — it opens them all with a single
+    browser launch, so 10 tabs = 1 tool call (NOT ten open_url calls, which a
+    small model can't reliably loop and the tool-round cap would truncate).
+
+    - urls: an explicit list of URLs → each opens as its own tab.
+    - otherwise open `count` tabs; if `search_last` is given the LAST tab is a
+      web search for it (Google Images when image=True, else a normal search)
+      and the earlier tabs are blank new-tab pages.
+    """
+    import urllib.parse
+    try:
+        count = max(1, min(int(count or 1), 20))  # sane cap
+    except Exception:  # noqa: BLE001
+        count = 1
+
+    if urls:
+        tab_urls = [u for u in urls if u]
+    else:
+        n_blank = count - 1 if search_last else count
+        tab_urls = ["about:blank"] * max(0, n_blank)
+        if search_last:
+            q = urllib.parse.quote_plus(str(search_last))
+            base = ("https://www.google.com/search?tbm=isch&q=" if image
+                    else "https://www.google.com/search?q=")
+            tab_urls.append(base + q)
+    if not tab_urls:
+        return {"status": "error", "message": "no tabs to open"}
+
+    # one confirm for the whole action (same tier as launch_app/open_url)
+    d = BROKER.classify_launch("brave")
+    if not BROKER.authorize(d):
+        return _denied(d)
+
+    browser = (shutil.which("brave") or shutil.which("brave-browser")
+               or shutil.which("brave-browser-stable"))
+    DN = subprocess.DEVNULL
+    try:
+        if browser:
+            subprocess.Popen([browser, *tab_urls], stdout=DN, stderr=DN,
+                             start_new_session=True)
+        else:  # fall back to the default browser, one xdg-open per tab
+            for u in tab_urls:
+                subprocess.Popen(["xdg-open", u], stdout=DN, stderr=DN,
+                                 start_new_session=True)
+        return {"status": "ok", "tabs_opened": len(tab_urls),
+                "searched": search_last or None,
+                "note": f"opened {len(tab_urls)} tab(s) in one launch"}
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": str(e)}
+
+
 # tool registry the brain can introspect / call by name
 TOOLS = {
     "run_shell": run_shell, "read_file": read_file, "list_dir": list_dir,
     "write_file": write_file, "move_file": move_file, "trash_file": trash_file,
     "open_url": open_url, "launch_app": launch_app, "play_youtube": play_youtube,
+    "open_tabs": open_tabs,
 }

@@ -119,6 +119,14 @@ def _build_skills():
          {"query": {"type": "string"}, "index": {"type": "integer"},
           "autostart": {"type": "boolean"}}, ["query"],
          _wrap(dt.play_youtube, "query", "index", "autostart")),
+        ("open_tabs", "Open MANY browser tabs in ONE call. USE THIS whenever "
+         "Owner asks to open several/N tabs (e.g. '10 tabs') — do NOT call "
+         "open_url repeatedly. `count` = how many tabs; `search_last` = text to "
+         "search in the LAST tab (image search by default, image=false for a "
+         "normal web search). Opens them all with a single browser launch.",
+         {"count": {"type": "integer"}, "search_last": {"type": "string"},
+          "image": {"type": "boolean"}}, [],
+         _wrap(dt.open_tabs, "count", "search_last", "image")),
     ]
 
     # Real cursor/keyboard automation (Wayland, via ydotool). Lets her actually
