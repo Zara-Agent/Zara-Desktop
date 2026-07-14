@@ -327,10 +327,68 @@ def open_tabs(count: int = 1, search_last: Optional[str] = None,
         return {"status": "error", "message": str(e)}
 
 
+_SINK = "@DEFAULT_AUDIO_SINK@"
+
+
+def _read_volume() -> dict:
+    """Return {'percent': int, 'muted': bool} for the default sink via wpctl."""
+    r = subprocess.run(["wpctl", "get-volume", _SINK],
+                       capture_output=True, text=True, timeout=8)
+    out = r.stdout.strip()  # e.g. "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+    pct, muted = None, "[MUTED]" in out
+    for tok in out.replace("Volume:", "").split():
+        try:
+            pct = round(float(tok) * 100)
+            break
+        except ValueError:
+            continue
+    return {"percent": pct, "muted": muted}
+
+
+def set_volume(action: str = "up", amount: int = 10) -> dict:
+    """Control system audio volume (default output). Use for any 'volume/awaaz'
+    request.
+
+    action: 'up' | 'down' | 'set' | 'mute' | 'unmute' | 'toggle_mute'.
+    amount: percent — step for up/down (default 10), or the target for 'set'.
+    Output is capped at 100% to avoid distortion. Returns the new level.
+    """
+    if not shutil.which("wpctl"):
+        return {"status": "error", "message": "no wpctl (PipeWire) on this system"}
+    action = (action or "up").lower().strip()
+    try:
+        amt = max(0, min(int(amount if amount is not None else 10), 100))
+    except Exception:  # noqa: BLE001
+        amt = 10
+    try:
+        if action in ("up", "increase", "raise"):
+            cmd = ["wpctl", "set-volume", "-l", "1.0", _SINK, f"{amt}%+"]
+        elif action in ("down", "decrease", "lower"):
+            cmd = ["wpctl", "set-volume", _SINK, f"{amt}%-"]
+        elif action == "set":
+            cmd = ["wpctl", "set-volume", "-l", "1.0", _SINK, f"{amt}%"]
+        elif action == "mute":
+            cmd = ["wpctl", "set-mute", _SINK, "1"]
+        elif action in ("unmute",):
+            cmd = ["wpctl", "set-mute", _SINK, "0"]
+        elif action in ("toggle_mute", "toggle"):
+            cmd = ["wpctl", "set-mute", _SINK, "toggle"]
+        else:
+            return {"status": "error", "message": f"unknown action {action!r}"}
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+        if r.returncode != 0:
+            return {"status": "error", "message": r.stderr.strip() or "wpctl failed"}
+        vol = _read_volume()
+        return {"status": "ok", "action": action, "volume_percent": vol["percent"],
+                "muted": vol["muted"]}
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "message": str(e)}
+
+
 # tool registry the brain can introspect / call by name
 TOOLS = {
     "run_shell": run_shell, "read_file": read_file, "list_dir": list_dir,
     "write_file": write_file, "move_file": move_file, "trash_file": trash_file,
     "open_url": open_url, "launch_app": launch_app, "play_youtube": play_youtube,
-    "open_tabs": open_tabs,
+    "open_tabs": open_tabs, "set_volume": set_volume,
 }

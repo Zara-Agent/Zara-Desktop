@@ -127,6 +127,11 @@ def _build_skills():
          {"count": {"type": "integer"}, "search_last": {"type": "string"},
           "image": {"type": "boolean"}}, [],
          _wrap(dt.open_tabs, "count", "search_last", "image")),
+        ("set_volume", "Control system audio volume. USE for any 'volume/awaaz "
+         "badha/kam/mute' request. action: up/down/set/mute/unmute/toggle_mute; "
+         "amount = percent (step for up/down, target for set). Capped at 100%.",
+         {"action": {"type": "string"}, "amount": {"type": "integer"}}, [],
+         _wrap(dt.set_volume, "action", "amount")),
     ]
 
     # Real cursor/keyboard automation (Wayland, via ydotool). Lets her actually
