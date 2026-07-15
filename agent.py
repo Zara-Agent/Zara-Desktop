@@ -301,7 +301,14 @@ class _Actor:
             num_ctx=int(os.environ.get("ORB_NUM_CTX", "32768")), max_tool_rounds=8,
             owner="Owner", persona=_persona,
             data_dir=Path(os.environ.get("AGENT_DATA_DIR", ".")),
-            ollama_url=OLLAMA_URL)
+            ollama_url=OLLAMA_URL,
+            # Don't pre-fill the buffer from the shared thread. Since the orb
+            # started sharing .memory with Telegram, those "recent turns" are
+            # Telegram's — so a cold orb woke up mid-conversation there and
+            # answered everything in that voice, then fed its own reply back
+            # into the buffer and locked onto it. Recall still gives her the
+            # history; what she was *just* saying belongs to this surface.
+            rehydrate_turns=0)
         llm = await ollama_llm(cfg.ollama_url)
 
         memory_store = None
