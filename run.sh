@@ -44,6 +44,12 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     done
 fi
 
+# Local brain for the laptop. prism-coder:2b (also the repo default) is the
+# deliberate pick: routing-tuned 2B, native tool-calling, 100% GPU on the
+# RTX 4050 even at 32K ctx. qwen2.5:7b was tried and routes tools badly
+# (fires the wrong skill repeatedly) + spills to CPU at 8K ctx.
+export OLLAMA_MODEL="${OLLAMA_MODEL:-dcostenco/prism-coder:2b}"
+
 # The repo defaults its data/memory/voice dirs to Termux (/data/data/...,
 # /sdcard) paths. On the desktop, point them under ~/.zara-orb so importing
 # core.config doesn't try to mkdir Android paths.
@@ -55,8 +61,33 @@ export VOICE_DIR="${VOICE_DIR:-$ZARA_HOME/voice}"
 export VOSK_MODEL_PATH="${VOSK_MODEL_PATH:-$ZARA_HOME/vosk-model}"
 mkdir -p "$ZARA_HOME"
 
+# memory_layer reads MEMORY_LAYER_DIR (NOT AGENT_MEMORY_DIR, which is the old
+# sqlite stores). Pin it: it otherwise defaults to $cwd/.memory, so where the
+# orb remembers things would depend on where you launched it from.
+export MEMORY_LAYER_DIR="${MEMORY_LAYER_DIR:-$HERE/.memory}"
+
 cd "$HERE"
-if [ "${ZARA_UI:-web}" = "gtk" ]; then
-    exec python3 main.py "$@"        # legacy floating GTK orb pet
+
+# Share a brain with the Pi: pull her real system prompt (the laptop checkout
+# drifts) and merge the .memory day files both ways, so a conversation at the
+# desk is remembered on Telegram and vice versa. Backgrounded — a sleeping Pi
+# must never hold up the orb — and repeated, so it keeps up while she runs.
+if [ "${ZARA_PI_SYNC:-1}" = "1" ]; then
+    (
+        while true; do
+            python3 "$HERE/pi_sync.py" --quiet >>"$ZARA_HOME/pi_sync.log" 2>&1 || true
+            sleep "${ZARA_PI_SYNC_INTERVAL:-300}"
+        done
+    ) &
+    _sync_pid=$!
+    # On the way out, stop the loop and push once more, so the last thing said
+    # at the desk reaches the Pi instead of waiting for a tick that never comes.
+    trap 'kill "$_sync_pid" 2>/dev/null || true
+          python3 "$HERE/pi_sync.py" --quiet >>"$ZARA_HOME/pi_sync.log" 2>&1 || true' EXIT
 fi
-exec python3 web/launch.py "$@"      # web UI (orb + Memory/Code tabs + effects)
+
+if [ "${ZARA_UI:-web}" = "gtk" ]; then
+    python3 main.py "$@"             # legacy floating GTK orb pet
+else
+    python3 web/launch.py "$@"       # web UI (orb + Memory/Code tabs + effects)
+fi
