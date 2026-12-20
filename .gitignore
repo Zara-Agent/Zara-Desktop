@@ -1,0 +1,32 @@
+__pycache__/
+*.pyc
+*.py[cod]
+.memory/
+*.log
+
+# venvs
+.venv/
+venv/
+env/
+
+# local models / large blobs (live under ~/.zara-orb, guard anyway)
+*.onnx
+*.bin
+vosk-model/
+kokoro/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Local git worktrees (isolated task workspaces) — never tracked
+.worktrees/
+.env
+.env.*
+!.env.example
+.agent_data/
+*.db
+*.sqlite*
+.pytest_cache/
